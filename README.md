@@ -99,8 +99,9 @@ Everything from a relay or a stream host is untrusted.
 - **Relays:** `wss://` only, and only the ones the server's config names. If the config can't
   be read, or isn't what the server sends, Sofa Live contacts no relay at all and says "Couldn't
   load settings" with Retry. The built-in relays are used only when the server says so
-  (`NOSTR_RELAYS` not set). A `NOSTR_RELAYS` with no usable relay stops the server from starting,
-  rather than quietly reading from public relays instead.
+  (`NOSTR_RELAYS` not set at all). A `NOSTR_RELAYS` that is blank or has no usable relay stops
+  the server from starting, rather than quietly reading from public relays instead, and so does
+  a `.env` that is there but can't be read.
 - **Pairing** (Sign in) talks to the phone over a pool of its own, held to the same kind of
   limits: only the first three configured relays (relay switching is off, and any other relay is
   refused), at most 200 messages and 400,000 characters, 64,000 per message, and 5 minutes. When
@@ -134,9 +135,11 @@ Everything from a relay or a stream host is untrusted.
 From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 1. **One stream per address:** its author's pubkey plus its `d` tag. The newest validly signed
-   event wins, before anything else is checked, so a newer `ended` replaces an older `live`. A
-   forged copy with the same id can't hide the real one (each copy is checked). Two addresses
-   that give the same playlist are two streams, each with its own host and chat.
+   event wins, before anything else is checked, so a newer `ended` (or a newer mark for adults)
+   replaces an older `live`. That newest one is kept from read to read, so a later read that
+   brings only an older copy (a relay behind the others) can't bring the stream back. A forged
+   or damaged copy with the same id can't hide the real one (each copy is checked). Two
+   addresses that give the same playlist are two streams, each with its own host and chat.
 2. **`status` is `live`.**
 3. **Fresh:**
    - updated (`created_at`) in the last 2 hours; or
@@ -149,9 +152,10 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 5. **Not marked for adults.**
 
 **The host** is the `p` tag with the Host role (any case), because services such as zap.stream
-sign events with their own key; otherwise it is the event's author. A named host counts as
-"someone you follow" only with NIP-53's proof (their signature over the stream's address). Hosts' names and pictures
-come from their kind 0 profiles.
+sign events with their own key, but only with NIP-53's proof (their signature over the stream's
+address): anyone can name anyone. Without the proof, the event's author is shown as the host,
+and the named person is never shown, nor counts as "someone you follow". Hosts' names and
+pictures come from their kind 0 profiles.
 
 **Topic tags** are shown in lower case, without zap.stream's category prefixes
 (`internal:music`), and only as short words.
