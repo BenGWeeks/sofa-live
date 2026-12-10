@@ -57,7 +57,7 @@ at the time.
 | Stream info | Sign in |
 |---|---|
 | ![The player's overlay: LIVE, title, host, viewers, Pause and Chat](docs/screenshots/player-info.jpg) | ![Sign in with Nostr: a nostrconnect QR code for a phone signer](docs/screenshots/sign-in.png) |
-| Any key shows the title, host, viewers and a LIVE badge for 4 seconds. | Scan the `nostrconnect://` code with a phone signer; the TV only ever gets your public key. |
+| The player overlay shows the title, host, viewer count and a LIVE badge. | Scan the `nostrconnect://` code with a phone signer; the TV only ever gets your public key. |
 
 ## Run it
 
@@ -120,7 +120,7 @@ Everything from a relay or a stream host is untrusted.
   - **Shown on Home:** at most 80 streams. Follow lists are capped at 10,000 keys.
 - **Plain text only:** titles, names and chat are shown as text, never HTML. Control and invisible
   (bidi) characters are removed, and everything is length-capped.
-- **https only, no local addresses:** a stream must be an `https://` HLS playlist (`.m3u8`), and
+- **HTTPS URLs only; IP literals, recognised local names and credentials are rejected:** a stream must be an `https://` HLS playlist (`.m3u8`), and
   pictures must be `https://`. Anything else is left out, including:
   - IP addresses and local names (`.local`, `.lan`, `localhost`…);
   - credentials in the URL;

@@ -41,8 +41,8 @@ the app's connection in your signer app), then tell us.
   and `x-sofa-live` header checks on `GET /api/config`.
 - Handling of untrusted Nostr events: signature checks, size and count budgets, and how titles, names,
   topics and chat are shown (plain text only).
-- The https-only rules (no IP addresses, local names or credentials in the URL) for stream playlists, segments, keys and pictures, and the
-  hls.js loader that enforces them.
+- The https-only URL rules (no IP addresses, local names or credentials in the URL): the hls.js loader
+  enforces them for stream playlists, segments and keys, and pictures are checked before they are shown.
 - The relay rules: `wss://` only, only the relays the server's config names, and failing closed when the
   config can't be read.
 - Read-only sign-in over NIP-46 (`nostrconnect://`, `get_public_key` only), its pairing relay pool and
