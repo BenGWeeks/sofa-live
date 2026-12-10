@@ -103,6 +103,18 @@ export class Router {
     history.back();
   }
 
+  /**
+   * Straight to Home, closing any dialogs, in one step: the screens change now, and history goes
+   * back past every entry at once, so no dialog's entry can take the step instead.
+   */
+  home(): void {
+    const steps = this.stack.length - 1 + this.dialogs.length;
+    this.#afterClose = null;
+    this.dialogs = [];
+    if (this.stack.length > 1) this.#popTo(1);
+    if (steps > 0) history.go(-steps);
+  }
+
   #onPop(state: Record<string, unknown> | null, win: Window): void {
     if (state?.[GUARD]) {
       win.history.pushState({ depth: 1, dialogs: 0 }, '');

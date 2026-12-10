@@ -71,23 +71,39 @@
     untrack(() => player.play(url));
   });
 
+  /**
+   * Where Up and Down go: the row in its order when the player opened, but each stream as its
+   * newest announcement has it now, so one that has ended or been marked for adults since (with
+   * the family filter on) is skipped.
+   */
+  function tunable(): LiveStream[] {
+    return list.filter((s) => {
+      if (s.key === streamKey) return true;
+      const now = app.liveNow(s.key);
+      return now !== null && !(app.settings.hideAdult && now.adult);
+    });
+  }
+  const tunableNow = $derived(tunable());
+
   function go(step: -1 | 1) {
-    // Skipping any the family filter hides now (it may have been turned on since the player opened).
-    const along = list.filter((s) => s.key === streamKey || !(app.settings.hideAdult && s.adult));
+    const along = tunable();
     if (along.length < 2) return;
     const i = Math.max(0, along.findIndex((s) => s.key === streamKey));
     const next = along[(i + step + along.length) % along.length]!;
     app.router.replace({ name: 'player', row, key: next.key });
   }
 
-  // The family filter turned on (here, or in another window) while an adult stream plays: leave it.
+  // The family filter on (turned on here or in another window, or the stream newly marked for
+  // adults) while an adult stream plays: stop it now and go Home, closing any dialog on the way.
+  const adultNow = $derived(app.liveNow(streamKey)?.adult ?? stream?.adult ?? false);
   let leaving = false;
   $effect(() => {
-    if (leaving || !app.settings.hideAdult || !stream?.adult) return;
+    if (leaving || !app.settings.hideAdult || !adultNow) return;
     leaving = true;
     untrack(() => {
+      player.stop();
       app.toast('Adult streams are hidden on this TV now');
-      app.router.back();
+      app.router.home();
     });
   });
 
@@ -202,7 +218,7 @@
         <button class="btn" data-focusable data-key="chat" aria-pressed={chat} onclick={() => (chat = !chat)}><Icon name="chat" />{chat ? 'Hide chat' : 'Chat'}</button>
         {#if (CHAT_POSTING || ZAPS) && stream}<SocialButtons {stream} chatOpen={chat} />{/if}
       </div>
-      {#if list.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
+      {#if tunableNow.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
     </div>
   </div>
 

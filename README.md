@@ -31,8 +31,10 @@ only. Nothing is posted, zapped or reacted to from the TV.
   phone to sign. It never holds a private key.
 - **Settings → Hide adult streams:** on unless you switch it off (it asks first). Off, streams
   marked for adults are listed with an 18+ tag. Kept on this TV only. Switched on while the
-  player is open (here or in another window), Channel Up and Down skip the hidden streams, and
-  if the one playing is for adults the player leaves it, back to Home. If this TV's storage
+  player is open (here or in another window), Channel Up and Down skip the hidden streams, going
+  by each stream's newest announcement (so one marked for adults, or ended, since the player
+  opened is skipped too), and if the one playing is for adults the player stops it and goes
+  straight back to Home, closing any dialog on the way. If this TV's storage
   won't take the change, nothing changes and it says "Couldn't save this setting".
 
 ## Posting and zaps (locked off in this version)

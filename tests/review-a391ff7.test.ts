@@ -24,6 +24,7 @@ import { resetApp, SAVE_FAILED, SIGN_IN_FAILED, type LiveApp } from '../src/lib/
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { SETTINGS_KEY } from '../src/lib/settings.ts';
+import { HOME_MARKER } from '../src/lib/nav/router.svelte.ts';
 import App from '../src/ui/App.svelte';
 import { FakeHls, fakeFactory } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person } from './fixtures.ts';
@@ -32,8 +33,10 @@ const goat = person(), late = person(), chess = person(), me = person();
 const phoneOwner = person().pk;
 const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
 const ADULT_URL = 'https://tv.example.org/adult.m3u8';
+const CHESS_URL = 'https://tv.example.org/b.m3u8';
 
 let app: LiveApp;
+let reader: FakeReader;
 let component: Record<string, unknown> | null = null;
 let store: Map<string, string>;
 let refuseWrites = false;
@@ -48,10 +51,10 @@ async function start({ hideAdult, account = null }: { hideAdult?: boolean; accou
     removeItem: (k: string) => void store.delete(k),
   };
   app = resetApp({
-    reader: new FakeReader([
+    reader: reader = new FakeReader([
       liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
       liveEvent(late, { d: 'x', title: 'Late show', viewers: 25, topics: ['nsfw'], streaming: ADULT_URL }),
-      liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, streaming: 'https://tv.example.org/b.m3u8' }),
+      liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, streaming: CHESS_URL }),
     ]),
     storage, now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
   });
@@ -167,5 +170,76 @@ describe('a refused storage write says so, and only that', () => {
     click(buttonNamed('Allow posting'));
     await vi.waitFor(() => expect(toasts()).toEqual([SAVE_FAILED]));
     expect(app.approved).toBe(false);
+  });
+});
+
+describe('review of c7f63ab: the player goes by the newest announcements', () => {
+  const hint = () => document.querySelector('.hint');
+
+  it('the reviewer’s held refresh: Chess newly marked nsfw while Goat cam plays; Channel Down stays, and the hint goes', async () => {
+    await start(); // hiding on: the row is Goat cam, Chess
+    reader.hold = true;
+    const refreshed = app.refresh();
+    await openPlayer(`${goat.pk}:a`);
+    expect(hint()).toBeTruthy();
+    // The held read completes with Chess's newer announcement, marked for adults.
+    reader.events = [...reader.events, liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, topics: ['nsfw'], streaming: CHESS_URL, at: NOW - 30 })];
+    reader.hold = false;
+    for (const h of reader.held) h.release();
+    await refreshed;
+    flushSync();
+    expect(app.visible.map((s) => s.key)).toEqual([`${goat.pk}:a`]);
+    key('ArrowDown');
+    key('ArrowUp');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(FakeHls.made.map((h) => h.source)).not.toContain(CHESS_URL);
+    expect(hint()).toBeNull();
+  });
+
+  it('the stream playing newly marked for adults by a refresh, with hiding on: the player leaves it', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, topics: ['nsfw'], streaming: 'https://tv.example.org/a.m3u8', at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(toasts()).toContain('Adult streams are hidden on this TV now');
+  });
+
+  it('an ended stream in the row is skipped too', async () => {
+    await start();
+    reader.events = [...reader.events, liveEvent(chess, { d: 'b', status: 'ended', at: NOW - 30 })];
+    await openPlayer(`${goat.pk}:a`);
+    await app.refresh();
+    flushSync();
+    key('ArrowDown');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(hint()).toBeNull();
+  });
+
+  it('with "Allow posting" open over an adult stream, hiding turned on closes the dialog, stops the stream and goes Home, in one step', async () => {
+    await start({ hideAdult: false, account: { pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null } });
+    await openPlayer(`${late.pk}:x`);
+    click($('chat'));
+    click($('say'));
+    expect(dialogText()).toContain('Allow posting to Nostr?');
+    hiddenElsewhere();
+    expect(screen().name).toBe('home');
+    expect(app.router.dialogs).toHaveLength(0);
+    const adult = FakeHls.made.filter((h) => h.source === ADULT_URL);
+    expect(adult.length).toBeGreaterThan(0);
+    expect(adult.every((h) => h.destroyed)).toBe(true);
+    // History catches up (one popstate) and changes nothing: still Home, nothing playing.
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect($('play')).toBeNull();
+    expect(toasts()).toContain('Adult streams are hidden on this TV now');
+    // History is back at Home's own entry: one Back from Home asks Sofa for its home screen.
+    history.back();
+    await vi.waitFor(() => expect(document.title.startsWith(HOME_MARKER)).toBe(true));
   });
 });

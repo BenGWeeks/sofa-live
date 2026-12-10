@@ -14,7 +14,7 @@ import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
 import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
-import { buildRows, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type LiveStream, type Row } from './live/streams.ts';
+import { buildRows, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, parseLiveEvent, streamsOf, updateLatest, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
 import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
@@ -133,7 +133,7 @@ export class LiveApp {
   #running = 0;
   #refreshing: Promise<void> | null = null;
   /** The newest signed announcement for each address, from read to read (see updateLatest). */
-  #latest = new Map<string, Event>();
+  #latest = $state.raw(new Map<string, Event>());
   #toastId = 0;
   #phone: PhoneSigner;
   #publish: Publisher;
@@ -502,6 +502,15 @@ export class LiveApp {
   }
 
   /** The streams of a Home row (the player goes along it). */
+  /**
+   * The stream at an address as its newest announcement has it now, whatever this TV's family
+   * setting (its `adult` says if it is marked): null if it ended, aged out or is not kept.
+   */
+  liveNow(key: string): LiveStream | null {
+    const e = this.#latest.get(key);
+    return e ? parseLiveEvent(e, this.now(), { hideAdult: false }) : null;
+  }
+
   rowStreams(id: Row['id']): LiveStream[] {
     return this.rows.find((r) => r.id === id)?.streams ?? this.visible;
   }
