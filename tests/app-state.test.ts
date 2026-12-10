@@ -5,9 +5,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FAILED, LiveApp, MAX_LOOKUPS, PROFILE_CACHE } from '../src/lib/app.svelte.ts';
 import { ConfigError, parseConfig } from '../src/lib/api.ts';
-import { FRESH_S } from '../src/lib/live/streams.ts';
+import { FRESH_S, MAX_STREAMS } from '../src/lib/live/streams.ts';
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
+import { loadSettings, saveSettings, SETTINGS_KEY } from '../src/lib/settings.ts';
 import { fakeFactory, FakeHls } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 
@@ -180,6 +181,30 @@ describe('when relays fail', () => {
     }
   });
 
+  it('the reviewer’s five reads: a newer adult or ended one is remembered even when a complete read leaves the address out', async () => {
+    for (const change of [{ topics: ['nsfw'] }, { status: 'ended' }]) {
+      const older = liveEvent(host1, { d: 'a', at: NOW - 600, streaming: 'https://tv.example.org/a.m3u8' });
+      const newer = liveEvent(host1, { d: 'a', at: NOW - 30, streaming: 'https://tv.example.org/a.m3u8', ...change });
+      const reader = new FakeReader([older]);
+      const a = make(reader);
+      await a.start();
+      expect(a.streams).toHaveLength(1); // 1. the older live one
+      reader.events = [newer];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 2. the newer one hides it
+      reader.events = [older];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 3. the older copy again: still hidden
+      reader.complete = true;
+      reader.events = [];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 4. a complete read without the address
+      reader.events = [older];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 5. the older copy once more: still hidden
+    }
+  });
+
   it('a failed read drops what is no longer fresh', async () => {
     let now = NOW;
     const reader = new FakeReader([liveEvent(host1, { at: NOW - 60 })]);
@@ -241,5 +266,49 @@ describe('sound only', () => {
     expect(a.audioOnly.has(key)).toBe(false);
     expect(a.rows.map((r) => r.id)).toEqual(['live']);
     a.player.detach();
+  });
+});
+
+describe('Settings → Hide adult streams', () => {
+  it('on unless switched off here: a missing, unreadable or odd value means on', () => {
+    const m = new Map<string, string>();
+    const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    expect(loadSettings(s)).toEqual({ hideAdult: true });
+    for (const raw of ['{bad', 'null', '{"hideAdult":"no"}', '{"hideAdult":0}']) { m.set(SETTINGS_KEY, raw); expect(loadSettings(s).hideAdult, raw).toBe(true); }
+    saveSettings(s, { hideAdult: false });
+    expect(loadSettings(s)).toEqual({ hideAdult: false });
+  });
+
+  it('hidden streams don’t use up Home’s places: 80 busier adult streams and one family one show the family one', async () => {
+    const busy = Array.from({ length: MAX_STREAMS }, (_, i) => liveEvent(person(), { d: `x${i}`, viewers: 1000 + i, topics: ['nsfw'], streaming: `https://tv.example.org/x${i}.m3u8` }));
+    const family = liveEvent(host1, { d: 'f', viewers: 1, streaming: 'https://tv.example.org/f.m3u8' });
+    const a = make(new FakeReader([...busy, family]));
+    await a.start();
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
+    // Shown again when the setting is switched off (then the cut is the 80 busiest, marked 18+).
+    a.setHideAdult(false);
+    expect(a.streams).toHaveLength(MAX_STREAMS);
+    expect(a.streams.every((s) => s.adult)).toBe(true);
+    a.setHideAdult(true);
+    expect(a.streams.map((s) => s.pubkey)).toEqual([host1.pk]);
+  });
+
+  it('streams marked for adults are left out; switched off, they show, marked adult (the tile says 18+)', async () => {
+    const reader = new FakeReader([
+      liveEvent(host1, { d: 'a', viewers: 9, streaming: 'https://tv.example.org/a.m3u8' }),
+      liveEvent(host2, { d: 'b', viewers: 5, topics: Array.from({ length: 30 }, (_, i) => `t${i}`).concat('nsfw'), streaming: 'https://tv.example.org/b.m3u8' }),
+    ]);
+    const a = make(reader);
+    await a.start();
+    expect(a.settings.hideAdult).toBe(true);
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
+    expect(a.rowStreams('live').map((s) => s.pubkey)).toEqual([host1.pk]);
+    a.setHideAdult(false);
+    const shown = a.rows.find((r) => r.id === 'live')!.streams;
+    expect(shown.map((s) => [s.pubkey, s.adult])).toEqual([[host1.pk, false], [host2.pk, true]]);
+    // Kept on this TV: a new start remembers it.
+    expect(JSON.parse(a.storage.getItem(SETTINGS_KEY)!)).toEqual({ hideAdult: false });
+    a.setHideAdult(true);
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
   });
 });

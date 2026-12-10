@@ -172,8 +172,11 @@ export class LivePlayer {
     }
   }
 
-  /** Play `url` from its live edge. */
-  play(url: string): void {
+  /**
+   * Play `url` from its live edge. `paused`: load it but stay paused (the same stream on a new
+   * playlist, which the viewer had paused); Play starts it.
+   */
+  play(url: string, { paused = false }: { paused?: boolean } = {}): void {
     this.stop();
     this.url = url;
     this.error = '';
@@ -188,6 +191,7 @@ export class LivePlayer {
     if (!this.#factory.isSupported()) { this.#fail(MESSAGES.unsupported); return; }
     this.state = 'loading';
     this.#deadline();
+    if (paused) { this.#wantPaused = true; this.#started(); this.state = 'paused'; }
     const hls = this.#factory.create(hlsConfig());
     this.#hls = hls;
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data: { levels?: { videoCodec?: string; audioCodec?: string; width?: number }[] }) => {

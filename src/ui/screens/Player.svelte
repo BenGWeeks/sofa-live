@@ -1,6 +1,8 @@
 <script lang="ts" module>
   /** How long the overlay stays after a key. */
   export const OVERLAY_MS = 4000;
+  /** How often the player's clock moves on (so a stream ageing out leaves Up and Down, and the hint). */
+  export const CLOCK_MS = 5000;
 </script>
 
 <script lang="ts">
@@ -19,7 +21,9 @@
    * Info or F9 key press, from a keyboard, still toggles it).
    */
   import { onMount, tick, untrack } from 'svelte';
-  import { app } from '../../lib/app.svelte.ts';
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { ADULT_HIDDEN, app, STREAM_ENDED, type Current } from '../../lib/app.svelte.ts';
+  import { isNewer } from '../../lib/live/streams.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import { isChannel, isInfo, isOk, withModifier } from '../../lib/nav/keys.ts';
   import { displayName } from '../../lib/live/profiles.ts';
@@ -27,17 +31,51 @@
   import Artwork from '../parts/Artwork.svelte';
   import Avatar from '../parts/Avatar.svelte';
   import ChatPanel from '../parts/ChatPanel.svelte';
+  import SocialButtons from '../parts/SocialButtons.svelte';
   import Equaliser from '../parts/Equaliser.svelte';
   import Icon from '../parts/Icon.svelte';
 
   let { row, streamKey, onkeys }: { row: Row['id']; streamKey: string; onkeys: (handler: ((e: KeyboardEvent) => boolean) | null) => void } = $props();
 
   const player = app.player;
-  // The row as it was when the player opened: Up and Down go along it, even if Home changes.
+  // The row's order as it was when the player opened: Up and Down go along it, even if Home changes.
   const list: LiveStream[] = untrack(() => [...app.rowStreams(row)]);
-  const stream = $derived(list.find((s) => s.key === streamKey) ?? app.streams.find((s) => s.key === streamKey) ?? null);
+  // The time the player judges freshness by: moves on every CLOCK_MS, and at each Up or Down.
+  let clock = $state(untrack(() => app.now()));
+  $effect(() => {
+    const every = setInterval(() => { clock = app.now(); }, CLOCK_MS);
+    return () => clearInterval(every);
+  });
+  /**
+   * The session: the announcement this stream plays by. Tuned (from a tile, or Up and Down) only
+   * if the newest kept announcement says it is live now (app.current, fresh by the clock); from
+   * then on it moves only to a newer signed announcement for the address (newer as the app's
+   * cache decides it). Its address is pinned in that cache while it plays, so it is never
+   * forgotten (too old to keep, past the limit, ranked again) and its newest is always seen.
+   */
+  interface Session { key: string; c: Current; tuned: boolean }
+  const tune = (key: string): Session => ({ key, c: app.current(key), tuned: app.whyNotTune(key) !== STREAM_ENDED });
+  let session = $state<Session>(untrack(() => tune(streamKey)));
+  $effect.pre(() => {
+    const key = streamKey;
+    const newest = app.current(key);
+    untrack(() => {
+      if (session.key !== key) session = tune(key);
+      else if (newest.at !== null && newest.id !== null && session.c.at !== null && session.c.id !== null
+        && isNewer({ at: newest.at, id: newest.id }, { at: session.c.at, id: session.c.id })) session = { key, c: newest, tuned: true };
+    });
+  });
+  // Pinned while tuned to it (unpinned on leaving, or on Up and Down to another).
+  const pinKey = $derived(session.tuned ? session.key : null);
+  $effect(() => {
+    if (pinKey) return app.pin(pinKey);
+  });
+  // Its details as its session has them (else, while leaving, as the row had them).
+  const stream = $derived(session.c.playable ?? list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
   const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
   const host = $derived(stream ? displayName(stream.host, profile) : '');
+  // A named host who never confirmed it: the one who announced it is shown, as that.
+  const byline = $derived(stream && !stream.hostProven ? `Announced by ${host}` : host);
   const radio = $derived(player.audioOnly !== false);
 
   let overlay = $state(true);
@@ -53,23 +91,72 @@
   function hideOverlay() {
     // Errors stay on screen until dealt with.
     if (player.state === 'error') return;
+    // Not under a dialog (Say something, Zap): taking the focus back to Play would take the remote
+    // away from it. Wait until it closes.
+    if (app.router.dialogs.length) { showOverlay(); return; }
     overlay = false;
     // Hidden: OK goes back to meaning Play/Pause.
     if (playButton && document.activeElement !== playButton) focusEl(playButton);
   }
 
+  // Played: the session's playlist, restarted only when that URL changes (paused, if the viewer
+  // had paused this stream), and never while it is hidden here or refused (it is leaving, below).
+  const hidden = $derived(app.settings.hideAdult && session.c.adult);
+  const url = $derived(hidden || !session.tuned ? null : session.c.playable?.streamUrl ?? null);
+  const playingKey = $derived(session.key);
+  let lastKey: string | null = null;
   $effect(() => {
-    const url = stream?.streamUrl;
-    if (!url) return;
-    untrack(() => player.play(url));
+    const playing = url, key = playingKey;
+    if (!playing) return;
+    untrack(() => {
+      const keepPause = lastKey === key && player.state === 'paused';
+      lastKey = key;
+      player.play(playing, { paused: keepPause });
+    });
   });
 
+  /**
+   * Where Up and Down go: the row in its order when the player opened, but each stream as its
+   * newest announcement has it now, so one that has ended or been marked for adults since (with
+   * the family filter on) is skipped.
+   */
+  function tunable(now: number): LiveStream[] {
+    return list.filter((s) => s.key === streamKey || app.whyNotTune(s.key, now) === null);
+  }
+  // The same list for the keys and the hint, so they always agree.
+  const tunableNow = $derived(tunable(clock));
+
   function go(step: -1 | 1) {
-    if (list.length < 2) return;
-    const i = Math.max(0, list.findIndex((s) => s.key === streamKey));
-    const next = list[(i + step + list.length) % list.length]!;
+    clock = app.now();
+    const along = tunableNow;
+    if (along.length < 2) return;
+    const i = Math.max(0, along.findIndex((s) => s.key === streamKey));
+    const next = along[(i + step + along.length) % along.length]!;
     app.router.replace({ name: 'player', row, key: next.key });
   }
+
+  // Leave, stopping it now and going Home (closing any dialog on the way), if it couldn't be
+  // tuned (no longer live), or its session's announcement is marked for adults while they are
+  // hidden here (turned on here or in another window, or newly marked, even on an announcement
+  // with no playable URL), or a newer one ends it or leaves it with no usable playlist.
+  const leaveBecause = $derived(
+    hidden ? ADULT_HIDDEN
+    : !session.tuned ? STREAM_ENDED
+    : session.c.playable ? null
+    : session.c.ended ? STREAM_ENDED
+    : 'This stream can’t be played any more',
+  );
+  let leaving = false;
+  $effect(() => {
+    const why = leaveBecause;
+    if (leaving || !why) return;
+    leaving = true;
+    untrack(() => {
+      player.stop();
+      app.toast(why);
+      app.router.home();
+    });
+  });
 
   function onKey(e: KeyboardEvent): boolean {
     if (withModifier(e)) return false;
@@ -118,11 +205,13 @@
     };
   });
 
-  // A failure: focus Retry, so OK tries again.
+  // A failure: focus Retry, so OK tries again; but not from under an open dialog (a zap, a post):
+  // then once it has closed.
   $effect(() => {
     if (player.state !== 'error') return;
     overlay = true;
-    void tick().then(() => focusEl(document.querySelector<HTMLElement>('[data-key="retry"]')));
+    if (app.router.dialogs.length) return;
+    void tick().then(() => { if (!app.router.dialogs.length) focusEl(document.querySelector<HTMLElement>('[data-key="retry"]')); });
   });
 </script>
 
@@ -133,7 +222,7 @@
       <div class="about">
         <span class="live-badge">LIVE</span>
         <h1 class="clamp2">{stream.title}</h1>
-        <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="3.6rem" /><span class="name">{host}</span></p>
+        <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="3.6rem" /><span class="name">{byline}</span></p>
         {#if stream.viewers !== null}<p class="viewers"><Icon name="eye" />{viewersLabel(stream.viewers)}</p>{/if}
         {#if player.audioOnly === true}
           <Equaliser playing={player.state === 'playing' && !player.buffering} />
@@ -168,7 +257,7 @@
         <span class="live-badge">LIVE</span>
         <div class="info">
           <p class="title">{stream.title}</p>
-          <p class="meta"><Avatar picture={profile?.picture ?? ''} name={host} size="2.6rem" />{host}{#if stream.viewers !== null}<span class="dot">·</span><Icon name="eye" />{viewersLabel(stream.viewers)}{/if}</p>
+          <p class="meta"><Avatar picture={profile?.picture ?? ''} name={host} size="2.6rem" />{byline}{#if stream.viewers !== null}<span class="dot">·</span><Icon name="eye" />{viewersLabel(stream.viewers)}{/if}</p>
         </div>
       </div>
     {/if}
@@ -178,12 +267,13 @@
           <Icon name={player.state === 'paused' ? 'play' : 'pause'} />{player.state === 'paused' ? 'Play' : 'Pause'}
         </button>
         <button class="btn" data-focusable data-key="chat" aria-pressed={chat} onclick={() => (chat = !chat)}><Icon name="chat" />{chat ? 'Hide chat' : 'Chat'}</button>
+        {#if (CHAT_POSTING || ZAPS) && stream}<SocialButtons {stream} chatOpen={chat} />{/if}
       </div>
-      {#if list.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
+      {#if tunableNow.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
     </div>
   </div>
 
-  {#if chat && stream}<ChatPanel address={stream.address} />{/if}
+  {#if chat && stream}<ChatPanel address={stream.address} host={stream.host} />{/if}
 </div>
 
 <style>
@@ -214,6 +304,10 @@
   .meta :global(.icon) { width: 2rem; height: 2rem; }
   .dot { margin: 0 0.2rem; }
   .bottom { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
+  /* One line, always: Up and Down change stream here, so a wrapped second line of buttons could
+     not be reached with the remote. With the chat open the hint goes under them, to make room. */
+  .bottom .row { flex-wrap: nowrap; }
+  .chat-open .bottom { flex-direction: column; align-items: flex-start; gap: 1.2rem; }
   .hint { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: var(--text-min); font-weight: 700; }
   .hint :global(.icon) { width: 1.8rem; height: 1.8rem; }
 </style>

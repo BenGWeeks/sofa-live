@@ -210,6 +210,31 @@ describe('Home with the remote', () => {
   });
 });
 
+describe('Settings → Hide adult streams', () => {
+  it('on by default; switching it off asks first, then adult streams show with an 18+ tag', async () => {
+    reader = new FakeReader([...fixture(), liveEvent(host1, { d: 'x', title: 'After dark', viewers: 99, extra: [['content-warning', 'nsfw']], streaming: 'https://tv.example.org/x.m3u8' })]);
+    app = resetApp({ reader, storage: memory(), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent });
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(document.activeElement?.classList.contains('tile')).toBe(true));
+    expect(document.body.textContent).not.toContain('After dark');
+    (document.querySelector('[data-key="settings"]') as HTMLElement).click();
+    flushSync();
+    const toggle = await vi.waitFor(() => { const t = document.querySelector<HTMLElement>('[data-key="hide-adult"]'); expect(t).toBeTruthy(); return t!; });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    toggle.click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Show adult streams?');
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === 'Show them')!.click();
+    await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+    expect(app.settings.hideAdult).toBe(false);
+    press('Escape');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('After dark'));
+    const tile = document.querySelector<HTMLElement>(`[data-key="live:${host1.pk}:x"]`)!;
+    expect(tile.querySelector('.adult')!.textContent).toBe('18+');
+    expect(document.querySelector<HTMLElement>(`[data-key="live:${host1.pk}:a"] .adult`)).toBeNull();
+  });
+});
+
 describe('the player with the remote', () => {
   async function openSecond() {
     await start();

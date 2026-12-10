@@ -9,11 +9,14 @@
  *     before the status check, so a newer "ended" replaces an older "live".
  *  2. status = live.
  *  3. Fresh: updated (created_at) in the last 2 hours; or a long-running 24/7 stream (its
- *     `starts` at least 12 hours ago) that is still being updated (in the last 24 hours).
+ *     `starts` at least 12 hours before that announcement was made: the event's own word, not
+ *     the clock moving on) that is still being updated (in the last 24 hours).
  *     Never from the future (beyond a few minutes of clock difference).
  *  4. A `streaming` URL that is https, on a public host, and an HLS playlist (.m3u8).
  *  5. Not marked for adults (a content-warning tag, an nsfw tag, or 🔞 in the title): this is a
  *     family TV. Every tag counts (as many as an event may carry), not only the few shown.
+ *     Settings → "Hide adult streams" (on unless switched off) is what decides; when it is off,
+ *     such a stream is kept, with `adult` set, and shown with an "18+" tag.
  * One address is one stream: two addresses that give the same playlist are both shown (which
  * arrived first must not decide who the host is, or whose chat it is).
  * What is shown is cut down to plain short text; a picture only from a public https address.
@@ -27,7 +30,7 @@ import { isPublicHost, plainLine, publicHttpsUrl } from '../nostr/text.ts';
 export const LIVE_KIND = 30311;
 /** Updated within this long: live. */
 export const FRESH_S = 2 * 60 * 60;
-/** A stream that started at least this long ago is a long-running (24/7) one... */
+/** A stream announced at least this long after it started is a long-running (24/7) one... */
 export const LONG_RUNNING_S = 12 * 60 * 60;
 /** ...and stays listed while it is updated at least this often. */
 export const LONG_RUNNING_FRESH_S = 24 * 60 * 60;
@@ -73,6 +76,13 @@ export interface LiveStream {
   starts: number | null;
   /** The event's created_at: when it was last updated. */
   updatedAt: number;
+  /** Marked for adults (markedAdult): left out unless "Hide adult streams" is off, then tagged 18+. */
+  adult: boolean;
+}
+
+export interface CollectOptions {
+  /** Leave out streams marked for adults (the default: Settings → Hide adult streams). */
+  hideAdult?: boolean;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -174,53 +184,91 @@ function seconds(value: string | undefined): number | null {
 
 /**
  * Is it still live by the clock? Updated recently, or a long-running stream still updated
- * now and then.
+ * now and then. Long-running is the announcement's own say (it had been running 12 hours when
+ * it was made), never the clock moving on: so each announcement is fresh for one unbroken
+ * stretch, and a stream that has aged out stays out until a new announcement comes.
  */
 export function isFresh(updatedAt: number, starts: number | null, now: number): boolean {
   if (updatedAt > now + FUTURE_SLACK_S) return false;
   if (updatedAt >= now - FRESH_S) return true;
-  const longRunning = starts !== null && starts <= now - LONG_RUNNING_S;
+  const longRunning = starts !== null && starts <= updatedAt - LONG_RUNNING_S;
   return longRunning && updatedAt >= now - LONG_RUNNING_FRESH_S;
+}
+
+/** An announcement's own facts, whatever the clock or this TV's settings. */
+export interface Described {
+  /** Live and playable by its own say (status live, a usable playlist), not yet checked against the clock. */
+  stream: LiveStream | null;
+  /** Marked for adults, even when it has no playable URL or is not live. */
+  adult: boolean;
+  /** Its status says it has ended. */
+  ended: boolean;
+  /** When it was made (created_at) and its id: which of two for an address is newer (see isNewer). */
+  at: number;
+  id: string;
+}
+
+/**
+ * What an announcement says, apart from the clock: worked out once per announcement (its host
+ * proof is a signature check), so callers can keep it (see the app's kept announcements).
+ */
+export function describeLiveEvent(event: Event): Described {
+  const adult = markedAdult(event);
+  const status = (tagValue(event, 'status') ?? '').trim().toLowerCase();
+  const none = { stream: null, adult, ended: status === 'ended', at: event.created_at, id: event.id };
+  if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return none;
+  const d = tagValue(event, 'd');
+  if (d === undefined || d.length > MAX_D) return none;
+  if (status !== 'live') return none;
+  const streamUrl = streamUrlOf(event.tags);
+  if (!streamUrl) return none;
+  const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
+  const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
+  const proven = hostProven(event, address);
+  return {
+    ...none,
+    stream: {
+      key: `${event.pubkey}:${d}`,
+      address,
+      pubkey: event.pubkey,
+      // A host who never agreed (no valid proof) is not shown as the host: the author is.
+      host: proven ? hostOf(event) : event.pubkey,
+      hostProven: proven,
+      title,
+      summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
+      image: publicHttpsUrl(tagValue(event, 'image')),
+      streamUrl,
+      viewers: count(tagValue(event, 'current_participants')),
+      topics: topicTags(event.tags),
+      radioTagged: radioTagged(event),
+      starts: seconds(tagValue(event, 'starts')),
+      updatedAt: event.created_at,
+      adult,
+    },
+  };
+}
+
+/** A described announcement as a stream to show now, or null: fresh by the clock, and not hidden. */
+export function liveAt(described: Described, now: number, { hideAdult = true }: CollectOptions = {}): LiveStream | null {
+  const s = described.stream;
+  if (!s || !isFresh(s.updatedAt, s.starts, now)) return null;
+  return s.adult && hideAdult ? null : s;
 }
 
 /**
  * One announcement as a stream to show, or null if it is not one (see the rules above; the
  * signature and the dedupe are collectLiveStreams').
  */
-export function parseLiveEvent(event: Event, now: number): LiveStream | null {
-  if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return null;
-  const d = tagValue(event, 'd');
-  if (d === undefined || d.length > MAX_D) return null;
-  if ((tagValue(event, 'status') ?? '').trim().toLowerCase() !== 'live') return null;
-  const starts = seconds(tagValue(event, 'starts'));
-  if (!isFresh(event.created_at, starts, now)) return null;
-  const streamUrl = streamUrlOf(event.tags);
-  if (!streamUrl) return null;
-  if (markedAdult(event)) return null;
-  const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
-  const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
-  const proven = hostProven(event, address);
-  return {
-    key: `${event.pubkey}:${d}`,
-    address,
-    pubkey: event.pubkey,
-    // A host who never agreed (no valid proof) is not shown as the host: the author is.
-    host: proven ? hostOf(event) : event.pubkey,
-    hostProven: proven,
-    title,
-    summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
-    image: publicHttpsUrl(tagValue(event, 'image')),
-    streamUrl,
-    viewers: count(tagValue(event, 'current_participants')),
-    topics: topicTags(event.tags),
-    radioTagged: radioTagged(event),
-    starts,
-    updatedAt: event.created_at,
-  };
+export function parseLiveEvent(event: Event, now: number, options: CollectOptions = {}): LiveStream | null {
+  return liveAt(describeLiveEvent(event), now, options);
 }
 
 /** Newer first; on a tie, the lower id (as NIP-01 says for replaceable events). */
-const newestFirst = (a: Event, b: Event): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const newestFirst = (a: Pick<Event, 'created_at' | 'id'>, b: Pick<Event, 'created_at' | 'id'>): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Is `a` newer than `b`, as the kept announcements decide it (created_at, then the lower id; NIP-01's rule for replaceable events)? */
+export const isNewer = (a: { at: number; id: string }, b: { at: number; id: string }): boolean =>
+  newestFirst({ created_at: a.at, id: a.id }, { created_at: b.at, id: b.id }) < 0;
 
 /** The address an announcement is for (`pubkey:d`), or null if it has no d tag. */
 export function addressKey(e: Event): string | null {
@@ -268,15 +316,20 @@ export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ??
  * What the relays sent, as the streams to show: one per address, signed, live, fresh, playable.
  * Two addresses with the same playlist are two streams (each with its own host and chat).
  */
-export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean): LiveStream[] {
-  return streamsOf(newestByAddress(events, verify), now);
+export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean, options: CollectOptions = {}): LiveStream[] {
+  // Dated too far ahead: not one to count (it can't stand over a correctly dated one either).
+  return streamsOf(newestByAddress(events.filter((e) => e.created_at <= now + FUTURE_SLACK_S), verify), now, options);
 }
 
-/** Streams from announcements already checked (one per address): the ones to show, best first. */
-export function streamsOf(latest: Iterable<Event>, now: number): LiveStream[] {
+/**
+ * Streams from announcements already checked (one per address): the ones to show, best first.
+ * Hidden ones (marked for adults, when hiding them) are left out before the MAX_STREAMS cut, so
+ * they never take a family stream's place.
+ */
+export function streamsOf(latest: Iterable<Event>, now: number, options: CollectOptions = {}, describe: (e: Event) => Described = describeLiveEvent): LiveStream[] {
   const streams: LiveStream[] = [];
   for (const e of latest) {
-    const s = parseLiveEvent(e, now);
+    const s = liveAt(describe(e), now, options);
     if (s) streams.push(s);
   }
   return streams.sort(byViewers).slice(0, MAX_STREAMS);
@@ -289,20 +342,34 @@ export const MAX_KNOWN = 2000;
  * The newest signed announcement for each address, kept from read to read: every kind of one
  * (live, ended, marked for adults), since a newer "ended" or a newer adult mark must win over an
  * older copy a later read brings back. A read updates it: an address's newer announcement
- * replaces the one kept, never an older one. A complete read also forgets the addresses it didn't
- * bring (gone); an incomplete one keeps them. Announcements too old to be live are dropped.
+ * replaces the one kept, never an older one. A read that doesn't bring an address (complete or
+ * not) forgets nothing: one relay finishing its read is enough to call it complete, and another
+ * may still send the older copy. Kept until too old to be live; announcements dated further in
+ * the future than the clock allows never enter it, so they can't stand over a correct one.
+ *
+ * `pinned` addresses (the one playing) are kept whatever their age, and first.
+ *
+ * At most MAX_KNOWN addresses, and a whole address goes, never just its newest announcement:
+ * past the limit, the streams Home shows now (with this TV's "Hide adult streams" setting) are
+ * kept first, then the rest by their newest announcement, newest first. So a new announcement
+ * (an "ended", say) for an address is never dropped for older ones, and the streams on screen
+ * are never pushed out by a flood of hidden ones.
  */
-export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { complete, now }: { complete: boolean; now: number }): Map<string, Event> {
-  const next = new Map<string, Event>(complete ? [] : known);
-  for (const e of newestByAddress(events, verify)) {
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult, describe = describeLiveEvent, pinned = new Set() }: { now: number; hideAdult: boolean; describe?: (e: Event) => Described; pinned?: ReadonlySet<string> }): Map<string, Event> {
+  const next = new Map<string, Event>(known);
+  const inTime = events.filter((e) => typeof e.created_at === 'number' && e.created_at <= now + FUTURE_SLACK_S);
+  for (const e of newestByAddress(inTime, verify)) {
     const key = addressKey(e)!;
-    const kept = known.get(key);
+    const kept = next.get(key);
     next.set(key, kept && newestFirst(kept, e) < 0 ? kept : e);
   }
   const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
-  for (const [key, e] of next) if (e.created_at < oldest) next.delete(key);
+  for (const [key, e] of next) if (!pinned.has(key) && (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S)) next.delete(key);
   if (next.size <= MAX_KNOWN) return next;
-  return new Map([...next].sort(([, a], [, b]) => newestFirst(a, b)).slice(0, MAX_KNOWN));
+  const onHome = new Set(streamsOf(next.values(), now, { hideAdult }, describe).map((s) => s.key));
+  const ranked = [...next].map(([key, e]) => ({ key, e, onHome: onHome.has(key), pinned: pinned.has(key) }))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.onHome) - Number(a.onHome) || newestFirst(a.e, b.e));
+  return new Map(ranked.slice(0, MAX_KNOWN).map(({ key, e }) => [key, e]));
 }
 
 /** Still live by the clock (a list kept from an earlier read is checked again with this). */

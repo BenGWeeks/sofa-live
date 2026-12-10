@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { CHAT_POSTING, ZAPS } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
   import { isArrow, isBrowserBack, isKeyboardBack, withModifier } from '../lib/nav/keys.ts';
@@ -13,6 +14,9 @@
   import AccountMenu from './dialogs/AccountMenu.svelte';
   import ConfirmDialog from './dialogs/ConfirmDialog.svelte';
   import PairDialog from './dialogs/PairDialog.svelte';
+  import KeyboardDialog from './dialogs/KeyboardDialog.svelte';
+  import PostDialog from './dialogs/PostDialog.svelte';
+  import ZapDialog from './dialogs/ZapDialog.svelte';
 
   let { autostart = true }: { autostart?: boolean } = $props();
   const router = app.router;
@@ -56,6 +60,14 @@
     void tick().then(placeFocus);
   });
 
+  // A dialog acting for the signed-in account goes if the account does (signed out, or in as someone else).
+  $effect(() => {
+    const pairing = app.pairing;
+    const index = router.dialogs.findIndex(({ dialog }) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing);
+    if (index < 0) return;
+    untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
+  });
+
   let lastDialogs = 0;
   $effect(() => {
     const n = router.dialogs.length;
@@ -68,9 +80,10 @@
     app.player.attach(media);
     router.start();
     if (autostart) void app.start();
+    const unwatch = app.watchAccount();
     const observer = new MutationObserver(() => placeFocus());
     observer.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
-    return () => { observer.disconnect(); app.player.detach(); app.stop(); };
+    return () => { unwatch(); observer.disconnect(); app.player.detach(); app.stop(); };
   });
 
   function onKey(e: KeyboardEvent) {
@@ -121,6 +134,10 @@
   {#if dialog.kind === 'pair'}<PairDialog />
   {:else if dialog.kind === 'account'}<AccountMenu />
   {:else if dialog.kind === 'confirm'}<ConfirmDialog {dialog} />
+  <!-- Posting and zaps: only in a build where they are unlocked (a locked build has none of their code: npm run check scans it). -->
+  {:else if (CHAT_POSTING || ZAPS) && dialog.kind === 'keyboard'}<KeyboardDialog {dialog} />
+  {:else if CHAT_POSTING && dialog.kind === 'post'}<PostDialog {dialog} />
+  {:else if ZAPS && dialog.kind === 'zap'}<ZapDialog {dialog} />
   {/if}
 {/each}
 

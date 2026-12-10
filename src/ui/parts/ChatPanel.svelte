@@ -1,15 +1,20 @@
 <script lang="ts">
   /**
-   * Live chat beside the stream, read-only: plain text, names and pictures from profiles. Nothing
-   * can be posted from the TV. Not focusable: the remote keeps controlling the stream.
+   * Live chat beside the stream: plain text, names and pictures from profiles. Not focusable: the
+   * remote keeps controlling the stream ("Say something", when posting is unlocked, is a player
+   * button). With ZAPS unlocked, zaps show too ("⚡ 100 sats from Ben"), but only receipts signed
+   * by the key the host's Lightning address names: known only once Zap has been pressed for this
+   * host (the chat never asks the host's address itself).
    */
   import { tick } from 'svelte';
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
+  import { parseZapReceipt, zapFilters } from '../../lib/zaps.ts';
   import { addMessage, chatFilters, parseChat, type ChatMessage } from '../../lib/live/chat.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import Avatar from './Avatar.svelte';
 
-  let { address }: { address: string } = $props();
+  let { address, host }: { address: string; host: string } = $props();
   let messages = $state<ChatMessage[]>([]);
   let status = $state<'connecting' | 'live' | 'unreachable' | 'budget'>('connecting');
   let list: HTMLElement | undefined = $state();
@@ -37,12 +42,31 @@
     });
     return () => { close(); lookups.abort(); if (timer) clearTimeout(timer); };
   });
+
+  // Zaps: only once the key the host's receipts are signed with is known (Zap was pressed).
+  const zapSigner = $derived(ZAPS ? app.zapSigners.get(host) ?? '' : '');
+  $effect(() => {
+    const target = address, signer = zapSigner;
+    if (!ZAPS || !signer) return;
+    // Closing the chat stops the zappers' name lookups too.
+    const names = new AbortController();
+    const close = app.reader.subscribe(app.relays, zapFilters(target), {
+      onEvent: (event) => {
+        const z = parseZapReceipt(event, { address: target, host, nostrPubkey: signer, verify: app.verify });
+        if (!z) return;
+        messages = addMessage(messages, { id: z.id, pubkey: z.sender, at: z.at, text: z.comment, zapSats: z.sats });
+        void app.wantProfiles([z.sender], names.signal);
+        void tick().then(() => list?.scrollTo({ top: list.scrollHeight }));
+      },
+    }, { maxEventsPerRelay: 500, maxChars: 4_000_000 });
+    return () => { close(); names.abort(); };
+  });
 </script>
 
 <aside class="chat" aria-label="Live chat">
   <header>
     <h2>Chat</h2>
-    <p class="muted small">Read-only on the TV</p>
+    <p class="muted small">{CHAT_POSTING ? 'Live chat' : 'Read-only on the TV'}</p>
   </header>
   <ol bind:this={list}>
     {#each messages as m (m.id)}
@@ -50,8 +74,13 @@
       <li>
         <Avatar picture={profile?.picture ?? ''} name={displayName(m.pubkey, profile)} size="3.2rem" />
         <div>
-          <p class="who">{displayName(m.pubkey, profile)}</p>
-          <p class="text">{m.text}</p>
+          {#if ZAPS && m.zapSats}
+            <p class="zap">⚡ {m.zapSats.toLocaleString('en')} {m.zapSats === 1 ? 'sat' : 'sats'} from {displayName(m.pubkey, profile)}</p>
+            {#if m.text}<p class="text">{m.text}</p>{/if}
+          {:else}
+            <p class="who">{displayName(m.pubkey, profile)}</p>
+            <p class="text">{m.text}</p>
+          {/if}
         </div>
       </li>
     {/each}
@@ -74,4 +103,5 @@
   .who { font-size: var(--text-min); font-weight: 800; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { font-size: var(--text-min); white-space: pre-line; overflow-wrap: anywhere; }
   .note { padding: 1rem 0; }
+  .zap { font-size: var(--text-min); font-weight: 800; color: var(--fg); }
 </style>

@@ -1,50 +1,111 @@
 /**
- * Signing in, read-only: the person scans a NIP-46 `nostrconnect://` QR code with their signer app
- * (Amber, for example), which tells the TV their public key. That is all the TV asks for
- * (`get_public_key`) and all it keeps. The TV never holds an nsec, signs nothing, and drops the
- * connection to the signer as soon as it has the key. Posting (chat, zaps) is not built; when it
- * is, it will ask to pair again with more permissions, after Ben's approval.
+ * Signing in: the person scans a NIP-46 `nostrconnect://` QR code with their signer app (Amber,
+ * for example). The TV gets their public key, and keeps the session with the phone (as Sofa
+ * Podcasts does), so that it can ask the phone to sign later. The TV never holds an nsec: what it
+ * keeps is a throwaway client key made for this pairing, the phone signer's public key and the
+ * relays they talk over, and the person's public key. The pairing's one-time secret is dropped.
  *
- * The talk with the phone goes through a pool of its own (pairingPool), held to the same limits
- * as every other relay read: only the configured relays (the signer can't move it to others:
- * relay switching is off, and any other relay is refused), a cap on messages, on the size of one
- * message and on all characters taken in, and a time limit. When pairing ends (done, cancelled,
- * timed out, failed or over budget) the whole pool is closed: every connection, every subscription.
+ * Nothing is signed or posted until the person has said "Allow posting" once on the TV (that
+ * approval is kept with the session), and each post is then approved on the phone. What may be
+ * asked for depends on the build (shared/features.ts): with posting and zaps locked, only the
+ * public key. Sign out forgets all of it: the session, the approval, the key.
  *
- * What is kept (localStorage): the public key, and when it was paired.
+ * Every talk with the phone (pairing, and each signature later) goes through a pool of its own
+ * (pairingPool), held to the same limits as every other relay read: only the configured relays
+ * (the signer can't move it to others: relay switching is off, and any other relay is refused),
+ * a cap on messages, on the size of one message and on all characters taken in, and a time
+ * limit. When it ends (done, cancelled, timed out, failed or over budget) the whole pool is
+ * closed: every connection, every subscription.
  */
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
-import { generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
+import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { BunkerSigner, createNostrConnectURI } from 'nostr-tools/nip46';
-import { normalizeURL } from 'nostr-tools/utils';
-import { bytesToHex } from 'nostr-tools/utils';
-import { MAX_MESSAGE_CHARS, relayAllowed } from './reader.ts';
+import * as nip44 from 'nostr-tools/nip44';
+import { bytesToHex, hexToBytes, normalizeURL } from 'nostr-tools/utils';
+import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+import { MAX_MESSAGE_CHARS, relayAllowed, signedEvent } from './reader.ts';
+
+/** The session with the phone: no secret of the person's in here. */
+export interface SavedSession {
+  /** This pairing's own throwaway key (hex): it only identifies the TV to the phone. */
+  clientSecret: string;
+  /** The phone signer: its key, and the relays they talk over. */
+  bunker: { pubkey: string; relays: string[] };
+}
 
 export interface Account {
   pubkey: string;
   pairedAt: number;
+  /** null: an account kept by an older version (key only): it can't post until paired again. */
+  session: SavedSession | null;
+  /** When "Allow posting" was said for this pairing; null: not yet. */
+  approvedAt: number | null;
 }
 
 export const ACCOUNT_KEY = 'sofa-live:account';
-/** The only thing asked of the signer. */
-export const PERMISSIONS = ['get_public_key'];
+/** What is asked of the signer: the public key, and signatures only for what this build can post. */
+export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
 const HEX64 = /^[0-9a-f]{64}$/;
+/** NIP-46 messages. */
+const NOSTR_CONNECT = 24133;
+
+function readSession(raw: unknown): SavedSession | null {
+  const v = raw as SavedSession | null;
+  if (!v || typeof v !== 'object' || typeof v.clientSecret !== 'string' || !HEX64.test(v.clientSecret)) return null;
+  const b = v.bunker;
+  if (!b || typeof b.pubkey !== 'string' || !HEX64.test(b.pubkey) || !Array.isArray(b.relays)) return null;
+  const relays = b.relays.filter((r): r is string => typeof r === 'string' && relayAllowed(r)).slice(0, PAIRING_RELAYS);
+  return relays.length ? { clientSecret: v.clientSecret, bunker: { pubkey: b.pubkey, relays } } : null;
+}
 
 export function loadAccount(storage: Pick<Storage, 'getItem'>): Account | null {
   try {
     const raw = JSON.parse(storage.getItem(ACCOUNT_KEY) ?? 'null') as Partial<Account> | null;
     if (!raw || typeof raw.pubkey !== 'string' || !HEX64.test(raw.pubkey)) return null;
-    return { pubkey: raw.pubkey, pairedAt: Number(raw.pairedAt) || 0 };
+    const session = readSession(raw.session);
+    const approvedAt = session && Number.isSafeInteger(raw.approvedAt) && (raw.approvedAt as number) > 0 ? raw.approvedAt as number : null;
+    return { pubkey: raw.pubkey, pairedAt: Number(raw.pairedAt) || 0, session, approvedAt };
   } catch {
     return null;
   }
 }
 
-export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): void {
+/**
+ * Save it; null forgets everything (sign out). False if storage refused (full or unwritable):
+ * signing in is then for this session only, and signing out has not forgotten anything.
+ */
+export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): boolean {
   try {
-    if (account) storage.setItem(ACCOUNT_KEY, JSON.stringify({ pubkey: account.pubkey, pairedAt: account.pairedAt }));
-    else storage.removeItem(ACCOUNT_KEY);
-  } catch { /* storage full or unwritable: signed in for this session only */ }
+    if (account) {
+      const { pubkey, pairedAt, session, approvedAt } = account;
+      storage.setItem(ACCOUNT_KEY, JSON.stringify({ pubkey, pairedAt, session: session && { clientSecret: session.clientSecret, bunker: { pubkey: session.bunker.pubkey, relays: [...session.bunker.relays] } }, approvedAt }));
+    } else storage.removeItem(ACCOUNT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ids = new WeakMap<Account, string>();
+/**
+ * One pairing's own id, for binding dialogs to it: the person, this pairing's client key (a new
+ * one each time, so two pairings of the same person in the same second differ) and when.
+ */
+export function pairingId(account: Account): string {
+  let id = ids.get(account);
+  if (id === undefined) {
+    let client = 'none';
+    if (account.session) { try { client = getPublicKey(hexToBytes(account.session.clientSecret)); } catch { /* unreadable: none */ } }
+    id = `${account.pubkey}:${client}:${account.pairedAt}`;
+    ids.set(account, id);
+  }
+  return id;
+}
+
+/** The same pairing (the same person, through the same phone session), whatever its approval. */
+export function samePairing(a: Account | null, b: Account | null): boolean {
+  if (!a || !b) return a === b;
+  return a.pubkey === b.pubkey && a.pairedAt === b.pairedAt && a.session?.clientSecret === b.session?.clientSecret && a.session?.bunker.pubkey === b.session?.bunker.pubkey;
 }
 
 /** Given up before it was done: the phone may still answer, but nobody is listening. */
@@ -110,11 +171,16 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
   };
 }
 
+export interface Paired {
+  pubkey: string;
+  session: SavedSession;
+}
+
 export interface Pairing {
   /** Show this as a QR code. */
   uri: string;
-  /** The person's public key, once the signer app has accepted. */
-  pubkey: Promise<string>;
+  /** The person's public key and the session, once the signer app has accepted. */
+  paired: Promise<Paired>;
   cancel(): void;
 }
 
@@ -123,6 +189,8 @@ export interface PairingOptions {
   appName: string;
   /** How long to wait for the phone, in ms. */
   timeoutMs?: number;
+  /** Tests: a fake WebSocket. */
+  WS?: typeof WebSocket;
 }
 
 export function pairingUri(clientSecret: Uint8Array, secret: string, options: PairingOptions): string {
@@ -135,37 +203,144 @@ export function pairingUri(clientSecret: Uint8Array, secret: string, options: Pa
   });
 }
 
+/** `work`, but settled as soon as `signal` aborts (with its reason), whatever `work` is still waiting for. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  work.catch(() => undefined); // given up: how it ends no longer matters
+  const given = new Promise<never>((_resolve, reject) => {
+    const stop = () => reject(signal.reason instanceof Error ? signal.reason : new PairingCancelled('Cancelled'));
+    if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+  });
+  return Promise.race([given, work]);
+}
+
 /**
- * Show a QR code; resolve with the public key the signer app gives, then hang up. However it
- * ends (the key, Cancel, the time limit, a failure, too much from the relays), the promise
- * settles at once and the whole pairing pool is closed.
+ * Show a QR code; resolve with the person's public key and the session, then hang up (a
+ * signature later opens a talk of its own). However it ends (the key, Cancel, the time limit, a
+ * failure, too much from the relays), the promise settles at once and every pool is closed.
+ *
+ * One phone only: the first answer that is signed, encrypted to this TV and carries this QR
+ * code's secret ends the listening there and then. Any later answer (another phone that saw the
+ * code) is ignored, and that first phone's key is the one asked for the person's key and kept.
+ * (nostr-tools' own `fromURI` can still take a second answer while it closes, so it isn't used.)
  */
-export function startPairing(options: PairingOptions & { WS?: typeof WebSocket }): Pairing {
-  // A throwaway key for this one conversation with the phone: never saved.
+export function startPairing(options: PairingOptions): Pairing {
   const clientSecret = generateSecretKey();
+  const clientPubkey = getPublicKey(clientSecret);
   const secret = bytesToHex(generateSecretKey()).slice(0, 16);
   const uri = pairingUri(clientSecret, secret, options);
   const relays = options.relays.slice(0, PAIRING_RELAYS);
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(new PairingCancelled('Pairing timed out')), options.timeoutMs ?? 5 * 60_000);
-  const { pool, close } = pairingPool(relays, () => abort.abort(new PairingOverBudget('The relays sent too much while pairing')), options.WS);
-  // Settles as soon as it is given up, whatever nostr-tools is still waiting for.
-  const given = new Promise<never>((_resolve, reject) => {
-    const stop = () => reject(abort.signal.reason instanceof Error ? abort.signal.reason : new PairingCancelled('Pairing was cancelled'));
-    if (abort.signal.aborted) stop(); else abort.signal.addEventListener('abort', stop, { once: true });
+  const overBudget = () => abort.abort(new PairingOverBudget('The relays sent too much while pairing'));
+  const pools: PairingPool[] = [];
+  const open = () => { const p = pairingPool(relays, overBudget, options.WS); pools.push(p); return p; };
+
+  /** The phone that answers first with this code's secret: its key. */
+  const discover = () => new Promise<string>((resolve, reject) => {
+    const discovery = open();
+    let done = false;
+    const sub = discovery.pool.subscribe(relays, { kinds: [NOSTR_CONNECT], '#p': [clientPubkey], limit: 0 }, {
+      onevent: (event) => {
+        if (done) return;
+        if (event.kind !== NOSTR_CONNECT || !HEX64.test(event.pubkey) || !event.tags.some((t) => t[0] === 'p' && t[1] === clientPubkey) || !verifyEvent(event)) return;
+        let result: unknown;
+        try { result = (JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(clientSecret, event.pubkey))) as { result?: unknown }).result; } catch { return; }
+        if (result !== secret) return;
+        done = true; // before anything else: no other answer is looked at from here on
+        const phone = event.pubkey;
+        try { sub.close(); } catch { /* closing anyway */ }
+        discovery.close();
+        resolve(phone);
+      },
+      onclose: () => { if (!done) reject(new Error('The relays closed before your phone answered')); },
+    });
   });
-  const work = (async () => {
-    // No relay switching: the signer can't move the talk to relays of its choosing.
-    const signer = await BunkerSigner.fromURI(clientSecret, uri, { pool, skipSwitchRelays: true }, abort.signal);
+
+  const work = (async (): Promise<Paired> => {
+    const phone = await discover();
+    if (abort.signal.aborted) throw abort.signal.reason;
+    // Pinned from the start: only this phone's answers are read.
+    const signer = BunkerSigner.fromBunker(clientSecret, { pubkey: phone, relays, secret: null }, { pool: open().pool });
     try {
-      const key = await signer.getPublicKey();
-      if (!HEX64.test(key)) throw new Error('The signer sent something that is not a public key');
-      return key;
+      const pubkey: unknown = await signer.getPublicKey();
+      if (typeof pubkey !== 'string' || !HEX64.test(pubkey)) throw new Error('The signer sent something that is not a public key');
+      // The phone's key and our relays; the one-time secret is not kept.
+      return { pubkey, session: { clientSecret: bytesToHex(clientSecret), bunker: { pubkey: phone, relays } } };
     } finally {
       try { await signer.close(); } catch { /* already closed */ }
     }
   })();
-  work.catch(() => undefined); // given up: how it ends no longer matters
-  const pubkey = Promise.race([given, work]).finally(() => { clearTimeout(timer); close(); });
-  return { uri, pubkey, cancel: () => abort.abort(new PairingCancelled('Pairing was cancelled')) };
+  const paired = untilAborted(work, abort.signal).finally(() => {
+    clearTimeout(timer);
+    abort.abort(new PairingCancelled('Pairing ended')); // a pool still being opened is closed too
+    for (const p of pools) p.close();
+  });
+  return { uri, paired, cancel: () => abort.abort(new PairingCancelled('Pairing was cancelled')) };
 }
+
+/** The phone signed something else (or as someone else): not used. */
+export class SignatureRefused extends Error {}
+
+/** Did the signer sign what it was given, and nothing else? */
+export function signedAsAsked(event: VerifiedEvent, asked: EventTemplate, pubkey: string): boolean {
+  return event.pubkey === pubkey && event.kind === asked.kind && event.content === asked.content && event.created_at === asked.created_at
+    && JSON.stringify(event.tags) === JSON.stringify(asked.tags) && signedEvent(event);
+}
+
+/** The event and nothing else: whatever more a signer adds is not the person's to have posted. */
+const standard = ({ id, pubkey, created_at, kind, tags, content, sig }: VerifiedEvent): VerifiedEvent => ({ id, pubkey, created_at, kind, tags, content, sig }) as VerifiedEvent;
+
+export interface SignOptions {
+  /** The relays configured now: the session's relays must be among them. */
+  relays: string[];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  WS?: typeof WebSocket;
+}
+
+/** Signing on the phone (tests give a fake). */
+export type PhoneSigner = (account: Account, template: EventTemplate, options: SignOptions) => Promise<VerifiedEvent>;
+
+/**
+ * Ask the phone to sign `template`, over a pool of its own (closed when it is done, however it
+ * ends). The answer must be exactly what was asked, signed by the signed-in key, or it is refused.
+ */
+export const signOnPhone: PhoneSigner = async (account, template, { relays, signal, timeoutMs = 120_000, WS }) => {
+  const session = account.session;
+  if (!session) throw new SignatureRefused('Sign in again to post: this sign-in can’t sign');
+  const configured = new Set(relays.map((r) => normalizeURL(r)));
+  const use = session.bunker.relays.filter((r) => configured.has(normalizeURL(r)));
+  if (!use.length) throw new SignatureRefused('Sign in again: the relays have changed since you signed in');
+  const abort = new AbortController();
+  const stop = () => abort.abort(signal?.reason instanceof Error ? signal.reason : new PairingCancelled('Cancelled'));
+  if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(() => abort.abort(new PairingCancelled('No answer from your phone')), timeoutMs);
+  const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS);
+  const signer = BunkerSigner.fromBunker(hexToBytes(session.clientSecret), { pubkey: session.bunker.pubkey, relays: use, secret: null }, { pool, timeout: timeoutMs });
+  try {
+    const event = await untilAborted(signer.signEvent(template), abort.signal);
+    if (!signedAsAsked(event, template, account.pubkey)) throw new SignatureRefused('Your phone signed something other than what was shown, so it wasn’t used');
+    return standard(event);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+    try { await signer.close(); } catch { /* already closed */ }
+    close();
+  }
+};
+
+export interface PublishResult { ok: string[]; failed: string[] }
+/** Sending a signed event to the relays (tests give a fake). */
+export type Publisher = (event: VerifiedEvent, relays: string[], WS?: typeof WebSocket) => Promise<PublishResult>;
+
+/** Send it to the configured relays over a pool of its own, closed when every relay has answered (or after 10 s). */
+export const publishToRelays: Publisher = async (event, relays, WS) => {
+  const targets = relays.filter(relayAllowed);
+  const { pool, close } = pairingPool(targets, () => close(), WS);
+  try {
+    const results = await Promise.allSettled(pool.publish(targets, event, { maxWait: 10_000 }));
+    const ok: string[] = [], failed: string[] = [];
+    results.forEach((r, i) => (r.status === 'fulfilled' ? ok : failed).push(targets[i]!));
+    return { ok, failed };
+  } finally { close(); }
+};

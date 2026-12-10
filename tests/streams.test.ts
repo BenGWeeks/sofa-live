@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient, streamsOf, updateLatest } from '../src/lib/live/streams.ts';
+import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient, streamsOf, updateLatest, MAX_KNOWN } from '../src/lib/live/streams.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { forged, liveEvent, NOW, person, type Person } from './fixtures.ts';
 
@@ -301,16 +301,104 @@ describe('review of da9f297: copies and hosts', () => {
   it('newest per address is kept from read to read, whatever its status', () => {
     const live = liveEvent(alice, { d: 'k', at: NOW - 600 });
     const ended = liveEvent(alice, { d: 'k', at: NOW - 60, status: 'ended' });
-    let known = updateLatest(new Map(), [ended], signedEvent, { complete: true, now: NOW });
-    known = updateLatest(known, [live], signedEvent, { complete: false, now: NOW });
+    let known = updateLatest(new Map(), [ended], signedEvent, { now: NOW, hideAdult: true });
+    known = updateLatest(known, [live], signedEvent, { now: NOW, hideAdult: true });
     expect([...known.values()]).toEqual([ended]);
-    known = updateLatest(known, [live], signedEvent, { complete: true, now: NOW });
+    known = updateLatest(known, [live], signedEvent, { now: NOW, hideAdult: true });
     expect([...known.values()]).toEqual([ended]);
     expect(streamsOf(known.values(), NOW)).toEqual([]);
-    // A complete read without the address forgets it; an incomplete one keeps it.
-    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW }).size).toBe(1);
-    expect(updateLatest(known, [], signedEvent, { complete: true, now: NOW }).size).toBe(0);
+    // A read without the address, complete or not, forgets nothing.
+    expect(updateLatest(known, [], signedEvent, { now: NOW, hideAdult: true }).size).toBe(1);
     // Too old to be live: dropped.
-    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW + 3 * 86_400 }).size).toBe(0);
+    expect(updateLatest(known, [], signedEvent, { now: NOW + 3 * 86_400, hideAdult: true }).size).toBe(0);
+  });
+});
+
+describe('review of d5ab9af: the kept announcements', () => {
+  it('one dated further ahead than the clock allows never enters, so it can’t stand over correct ones (a broadcaster’s clock, corrected)', () => {
+    const ahead = liveEvent(alice, { d: 'f', at: NOW + 86_400, title: 'Wrong clock' });
+    let known = updateLatest(new Map(), [ahead], signedEvent, { now: NOW, hideAdult: true });
+    expect(known.size).toBe(0);
+    const fixed = liveEvent(alice, { d: 'f', at: NOW - 60, title: 'Clock fixed' });
+    known = updateLatest(known, [ahead, fixed], signedEvent, { now: NOW, hideAdult: true });
+    expect(streamsOf(known.values(), NOW).map((s) => s.title)).toEqual(['Clock fixed']);
+    known = updateLatest(known, [ahead, liveEvent(alice, { d: 'f', at: NOW + 10, title: 'Later' })], signedEvent, { now: NOW + 20, hideAdult: true });
+    expect(streamsOf(known.values(), NOW + 20).map((s) => s.title)).toEqual(['Later']);
+    // Within the five minutes allowed: counts.
+    expect(updateLatest(new Map(), [liveEvent(bob, { d: 'g', at: NOW + 200 })], signedEvent, { now: NOW, hideAdult: true }).size).toBe(1);
+    expect(collectLiveStreams([ahead, fixed], NOW, signedEvent).map((s) => s.title)).toEqual(['Clock fixed']);
+  });
+
+  it('past MAX_KNOWN, ones that could be shown are kept before hidden ones (ended, marked for adults)', () => {
+    const family = liveEvent(alice, { d: 'family', at: NOW - 600 });
+    // Copies of two signed ones with other d tags (not re-signed: this check takes any, to stay quick).
+    const ended = liveEvent(bob, { at: NOW - 60, status: 'ended' }), adult = liveEvent(bob, { at: NOW - 60, topics: ['nsfw'] });
+    const hidden = Array.from({ length: MAX_KNOWN }, (_, i) => {
+      const base = i % 2 ? ended : adult;
+      return { ...base, id: i.toString(16).padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `h${i}`] : t)) };
+    });
+    const known = updateLatest(new Map(), [family, ...hidden], () => true, { now: NOW, hideAdult: true });
+    expect(known.size).toBe(MAX_KNOWN);
+    expect(known.has(`${alice.pk}:family`)).toBe(true);
+    expect(streamsOf(known.values(), NOW).map((s) => s.pubkey)).toEqual([alice.pk]);
+  });
+});
+
+describe('review of a391ff7: the cap and age-out', () => {
+  /** Copies of one signed announcement at other addresses (not re-signed: these checks take any, to stay quick). */
+  const copies = (base: ReturnType<typeof liveEvent>, n: number, prefix: string) => Array.from({ length: n }, (_, i) => ({
+    ...base, id: `${prefix}${i.toString(16)}`.padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `${prefix}${i}`] : t)),
+  }));
+  const any = () => true;
+
+  it('at the limit, a new announcement for a known address is never dropped for older ones, so an older LIVE copy can’t come back', () => {
+    // Full: 2,000 addresses, among them Alice's stream, live; the others older and playable.
+    const liveX = liveEvent(alice, { d: 'x', at: NOW - 600, title: 'Alice live' });
+    const others = copies(liveEvent(bob, { at: NOW - 1200 }), MAX_KNOWN - 1, 'o');
+    let known = updateLatest(new Map(), [liveX, ...others], any, { now: NOW, hideAdult: true });
+    expect(known.size).toBe(MAX_KNOWN);
+    // A read brings Alice's "ended" and some new addresses: past the limit.
+    const endedX = liveEvent(alice, { d: 'x', at: NOW - 60, status: 'ended' });
+    const fresh = copies(liveEvent(service, { at: NOW - 900 }), 5, 'n');
+    known = updateLatest(known, [endedX, ...fresh], any, { now: NOW, hideAdult: true });
+    expect(known.size).toBe(MAX_KNOWN);
+    expect(known.get(`${alice.pk}:x`)).toEqual(endedX);
+    // A relay behind the others sends the older LIVE copy again, read after read: never on Home.
+    for (let i = 0; i < 3; i++) {
+      known = updateLatest(known, [liveX, ...copies(liveEvent(service, { at: NOW - 900 }), 5, `m${i}`)], any, { now: NOW, hideAdult: true });
+      expect(streamsOf(known.values(), NOW, { hideAdult: true }).some((s) => s.title === 'Alice live')).toBe(false);
+    }
+    // Every address kept holds its newest announcement (a whole address goes, never just its latest).
+    for (const e of known.values()) expect(e.created_at).toBeGreaterThanOrEqual(NOW - 1200);
+  });
+
+  it('ranks with the TV’s setting: with Hide adult streams off, a playable adult stream outlives 2,000 newer ended ones', () => {
+    const adult = liveEvent(alice, { d: 'adult', at: NOW - 600, topics: ['nsfw'] });
+    const ended = copies(liveEvent(bob, { at: NOW - 60, status: 'ended' }), MAX_KNOWN, 'e');
+    const shown = updateLatest(new Map(), [adult, ...ended], any, { now: NOW, hideAdult: false });
+    expect(shown.has(`${alice.pk}:adult`)).toBe(true);
+    expect(streamsOf(shown.values(), NOW, { hideAdult: false }).map((s) => s.pubkey)).toEqual([alice.pk]);
+    // Hidden on this TV, it is not on Home, so it goes first (oldest).
+    expect(updateLatest(new Map(), [adult, ...ended], any, { now: NOW, hideAdult: true }).has(`${alice.pk}:adult`)).toBe(false);
+  });
+
+  it('a stream that aged out stays out until a new announcement: 2 h, 2 h + 1 s, 12 h replay', () => {
+    const T = NOW;
+    const once = liveEvent(alice, { d: 'age', at: T, starts: T });
+    let known = updateLatest(new Map(), [once], signedEvent, { now: T, hideAdult: true });
+    const onHome = (at: number) => streamsOf(updateLatest(known, [], signedEvent, { now: at, hideAdult: true }).values(), at).length;
+    expect(onHome(T)).toBe(1);
+    expect(onHome(T + FRESH_S)).toBe(1);
+    expect(onHome(T + FRESH_S + 1)).toBe(0);
+    for (const later of [12 * 3600, 12 * 3600 + 1, 20 * 3600, LONG_RUNNING_FRESH_S]) expect(onHome(T + later)).toBe(0);
+    // A new announcement 12 hours after its start says it is long-running: listed for 24 hours from then.
+    const again = liveEvent(alice, { d: 'age', at: T + 12 * 3600, starts: T });
+    known = updateLatest(known, [again], signedEvent, { now: T + 12 * 3600, hideAdult: true });
+    expect(onHome(T + 12 * 3600)).toBe(1);
+    expect(onHome(T + 12 * 3600 + 20 * 3600)).toBe(1);
+    expect(onHome(T + 12 * 3600 + LONG_RUNNING_FRESH_S + 1)).toBe(0);
+    // The rule itself: long-running only by the announcement's own dates.
+    expect(isFresh(T, T, T + 12 * 3600)).toBe(false);
+    expect(isFresh(T, T - 12 * 3600, T + 12 * 3600)).toBe(true);
   });
 });

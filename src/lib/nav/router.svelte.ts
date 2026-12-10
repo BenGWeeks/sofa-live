@@ -1,20 +1,32 @@
 /**
- * Screens as a stack, mirrored in the browser history, so the remote's Back works the way Sofa
- * sends it to web apps (Alt+Left or BrowserBack = history back) as well as Escape/Backspace.
- * Dialogs sit over the current screen and are history entries too, so Back closes them first.
- * (Trimmed from Sofa Podcasts' router.)
+ * Screens and dialogs as a stack, kept in memory only. The remote's Back reaches the app the
+ * way Sofa sends it to web apps (Alt+Left or BrowserBack = history back) or as Escape/Backspace;
+ * both are one Back here: the top dialog closes, else the top screen, else (on Home) Sofa is
+ * asked for its home screen. (Pattern from Sofa Podcasts' router, without its history mirror.)
  *
- * The history holds one guard entry below the app. Going back onto it means "Back with nowhere
- * left to go": from the player or Settings we return to Home; on Home we ask Sofa for its home screen by
- * putting "[sofa:home]" at the start of the window title for a moment (Sofa reads the title just
- * after sending Back), and re-arm the guard.
+ * Browser history only catches the browser's own Back: it holds a guard entry and one sentinel
+ * above it, and never more. Any Back lands on the guard; the router does one Back in memory and
+ * puts the sentinel back. Nothing here waits on history, so there is nothing to race: Backs
+ * that arrive together (one popstate) are one Back, and history can't grow past two entries.
+ * On Home, Sofa is asked for its home screen by putting "[sofa:home]" at the start of the
+ * window title for a moment (Sofa reads the title just after sending Back).
  */
-import type { Row } from '../live/streams.ts';
+import type { LiveStream, Row } from '../live/streams.ts';
 
+/**
+ * A dialog with `pairing` acts for the signed-in account it was opened for (app.pairing: an id,
+ * never anything secret). If the account changes while it is open (signed out, or in as someone
+ * else), it is closed, and it acts for nobody else.
+ */
 export type Dialog =
   | { kind: 'pair' }
   | { kind: 'account' }
-  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void };
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; pairing?: string | null }
+  | { kind: 'keyboard'; title: string; value?: string; submitLabel?: string; hint?: string; onSubmit: (value: string) => void; pairing?: string | null }
+  /** The exact chat message, before it is posted (CHAT_POSTING). */
+  | { kind: 'post'; address: string; text: string; pairing: string | null }
+  /** Zap a stream's host (ZAPS). */
+  | { kind: 'zap'; stream: LiveStream; pairing?: string | null };
 
 interface OpenDialog {
   dialog: Dialog;
@@ -35,7 +47,13 @@ interface Entry {
 }
 
 export const HOME_MARKER = '[sofa:home]';
+
+let routers = 0;
+
+const sameScreen = (a: Screen, b: Screen): boolean =>
+  a.name === b.name && (a.name !== 'player' || (b.name === 'player' && a.key === b.key && a.row === b.row));
 const GUARD = 'sofa-live:guard';
+const SENTINEL = 'sofa-live:sentinel';
 
 export class Router {
   stack = $state<Entry[]>([{ screen: { name: 'home' } }]);
@@ -45,12 +63,19 @@ export class Router {
   restoreKey: string | null = null;
   #baseTitle = 'Sofa Live';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
-  #afterClose: (() => void) | null = null;
+  /** This router's mark on its two history entries (another router's are not read). */
+  #id = ++routers;
 
   start(win: Window = window): void {
-    win.history.replaceState({ [GUARD]: true }, '');
-    win.history.pushState({ depth: 1, dialogs: 0 }, '');
-    win.addEventListener('popstate', (e) => this.#onPop(e.state as Record<string, unknown> | null, win));
+    win.history.replaceState({ [GUARD]: this.#id }, '');
+    win.history.pushState({ [SENTINEL]: this.#id }, '');
+    win.addEventListener('popstate', (e) => {
+      const state = e.state as Record<string, unknown> | null;
+      if (state?.[GUARD] !== this.#id) return;
+      // The browser's own Back (or ours): one Back, and the sentinel goes back on top.
+      win.history.pushState({ [SENTINEL]: this.#id }, '');
+      this.back();
+    });
   }
 
   #remember(): void {
@@ -59,56 +84,47 @@ export class Router {
   }
 
   push(screen: Screen): void {
+    // Asked twice before it showed (two presses): once is enough.
+    if (!this.dialogs.length && sameScreen(this.current.screen, screen)) return;
     this.dialogs = [];
     this.#remember();
     this.stack.push({ screen });
     this.restoreKey = null;
-    history.pushState({ depth: this.stack.length, dialogs: 0 }, '');
   }
 
-  /** Change the top screen in place (the player moving to the next stream): no new history entry. */
+  /** Change the top screen in place (the player moving to the next stream). */
   replace(screen: Screen): void {
     this.stack[this.stack.length - 1] = { ...this.current, screen };
   }
 
   openDialog(dialog: Dialog): void {
     this.dialogs.push({ dialog, returnFocus: document.activeElement as HTMLElement | null });
-    history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
+  }
+
+  /** Close the dialog at `index` and every one above it; the focus goes back to where it was before it. */
+  closeDialogsFrom(index: number, after?: () => void): void {
+    if (index < 0 || index >= this.dialogs.length) { after?.(); return; }
+    const back = this.dialogs[index]!.returnFocus;
+    this.dialogs = this.dialogs.slice(0, index);
+    queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); after?.(); });
   }
 
   /** Close the top dialog (as Back would); `after` runs once it has gone and the focus is back. */
   closeDialog(after?: () => void): void {
-    if (!this.dialogs.length) { after?.(); return; }
-    this.#afterClose = after ?? null;
-    history.back();
+    this.closeDialogsFrom(this.dialogs.length - 1, after);
   }
 
+  /** Back: the top dialog, else the top screen; on Home with none, Sofa's home screen. */
   back(): void {
-    history.back();
+    if (this.dialogs.length) this.closeDialog();
+    else if (this.stack.length > 1) this.#popTo(this.stack.length - 1);
+    else this.askSofaForHome();
   }
 
-  #onPop(state: Record<string, unknown> | null, win: Window): void {
-    if (state?.[GUARD]) {
-      win.history.pushState({ depth: 1, dialogs: 0 }, '');
-      this.dialogs = [];
-      if (this.stack.length > 1) this.#popTo(1);
-      else this.askSofaForHome();
-      return;
-    }
-    const depth = typeof state?.depth === 'number' ? state.depth : 1;
-    const dialogs = typeof state?.dialogs === 'number' ? state.dialogs : 0;
-    if (dialogs < this.dialogs.length) {
-      const closing = this.dialogs[dialogs];
-      this.dialogs = this.dialogs.slice(0, dialogs);
-      if (depth >= this.stack.length) {
-        const back = closing?.returnFocus;
-        const after = this.#afterClose;
-        this.#afterClose = null;
-        queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); after?.(); });
-        return;
-      }
-    }
-    if (depth < this.stack.length) this.#popTo(depth);
+  /** Straight to Home, closing any dialogs. */
+  home(): void {
+    this.dialogs = [];
+    if (this.stack.length > 1) this.#popTo(1);
   }
 
   #popTo(depth: number): void {

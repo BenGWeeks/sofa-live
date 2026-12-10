@@ -4,6 +4,7 @@
  * (The rules follow Sofa Podcasts' comments and account profile.)
  */
 import { nip19 } from 'nostr-tools';
+import { isPublicHost as publicHost } from '../../../shared/hosts.ts';
 
 /** Invisible characters that reorder or hide text (bidi controls and the like). */
 const HIDDEN = /[­؜᠎​‎‏‪-‮⁠-⁤⁦-⁯﻿￹-￻]/g;
@@ -47,20 +48,14 @@ export function plainText(content: string, max: number, maxLines: number): strin
   return shorten(text, max);
 }
 
-/** A host that is somebody's own network (or a name that spells out any address): never asked. */
-export function isPublicHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/\.$/, '');
-  if (!h.includes('.') || h.startsWith('[') || /^[\d.]+$/.test(h) || /^0x/.test(h)) return false;
-  if (/(^|\.)((nip|sslip|xip)\.io|(localtest|lvh)\.me|localhost)$/.test(h)) return false;
-  return !/\.(local|localhost|lan|home|internal|intranet|private|corp|arpa|test|invalid|onion|example)$/.test(h);
-}
+export { isPublicHost } from '../../../shared/hosts.ts';
 
 /** A public https address (no credentials, no IP literals, no local names), or '' for anything else. */
 export function publicHttpsUrl(value: unknown, maxLength = 2048): string {
   if (typeof value !== 'string' || !value || value.length > maxLength) return '';
   try {
     const u = new URL(value.trim());
-    return u.protocol === 'https:' && !u.username && !u.password && isPublicHost(u.hostname) ? u.href : '';
+    return u.protocol === 'https:' && !u.username && !u.password && publicHost(u.hostname) ? u.href : '';
   } catch {
     return '';
   }

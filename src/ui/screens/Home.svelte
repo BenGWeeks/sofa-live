@@ -9,6 +9,10 @@
   import StreamTile from '../parts/StreamTile.svelte';
 
   function play(row: Row, stream: LiveStream) {
+    // A tile from before the clock moved on, or before the newest announcement: tuned only if
+    // the stream is still live by it (and the tile goes, if not).
+    const why = app.whyNotTune(stream.key);
+    if (why) { app.toast(why); app.showNow(); return; }
     app.router.push({ name: 'player', row: row.id, key: stream.key });
   }
 </script>

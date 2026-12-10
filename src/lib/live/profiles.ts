@@ -5,6 +5,7 @@
  */
 import type { Filter } from 'nostr-tools/filter';
 import type { Event } from 'nostr-tools/pure';
+import { lightningAddress } from '../../../shared/zaps.ts';
 import { plainName, publicHttpsUrl, shortNpub } from '../nostr/text.ts';
 
 export interface Profile {
@@ -12,6 +13,8 @@ export interface Profile {
   name: string;
   /** Public https only; '' when there is none. */
   picture: string;
+  /** Their Lightning address (lud16), for zaps; '' when there is none. */
+  lud16: string;
   at: number;
 }
 
@@ -27,7 +30,7 @@ export function parseProfile(event: Event): Profile | null {
   try { raw = JSON.parse(event.content); } catch { return null; }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const m = raw as Record<string, unknown>;
-  return { name: plainName(m.display_name) || plainName(m.displayName) || plainName(m.name), picture: publicHttpsUrl(m.picture), at: event.created_at };
+  return { name: plainName(m.display_name) || plainName(m.displayName) || plainName(m.name), picture: publicHttpsUrl(m.picture), lud16: lightningAddress(m.lud16), at: event.created_at };
 }
 
 export function profileFilters(pubkeys: string[]): Filter[] {

@@ -27,7 +27,8 @@ clients show: NIP-53 live events (kind 30311), read from Nostr relays. It is wat
 only. Nothing is posted, zapped or reacted to from the TV.
 
 - **Home:** large tiles in rows.
-  - **Live now:** every live stream, the most-watched first.
+  - **Live now:** the live streams, at most 80 (the 80 most-watched): when you have signed in,
+    those from people you follow come first, then the rest, the most-watched first.
   - **Radio:** streams tagged music or radio (in any of their tags), and any stream found to
     carry sound only (until it shows pictures, or its playlist address changes).
   - **From people you follow:** only when you have signed in, and someone you follow is live:
@@ -37,12 +38,99 @@ only. Nothing is posted, zapped or reacted to from the TV.
 - **Player:** full screen, HLS (with [hls.js](https://github.com/video-dev/hls.js), because
   Electron's Chromium has no HLS of its own).
   - Live only: there is no seeking. Pausing and playing again goes back to live.
-  - Any key shows the title, host, viewers and a LIVE badge for 4 seconds.
+  - Any key shows the title, host, viewers and a LIVE badge for 4 seconds, except that Back and
+    Stop leave the player, and an error (or an open dialog) keeps them on screen until it is
+    dealt with.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
-- **Chat:** the player's Chat button shows the stream's live chat beside it, read-only.
+  - A stream starts (from a tile, or Up and Down) only if its newest announcement says it is
+    live now: a tile that has aged out or ended since says "This stream has ended" and goes, and
+    Up and Down skip such streams. Once playing, it plays on (even after this TV stops keeping
+    its announcement) until a newer announcement ends it, marks it for adults while they are
+    hidden, or leaves it with no usable playlist: then it goes back to Home and says so. A new
+    playlist in a newer announcement is loaded as it comes, paused if you had paused.
+- **Chat:** the player's Chat button shows the stream's live chat beside it, read-only in this
+  version (see Posting and zaps).
 - **Sign in (optional):** top right. Scan a `nostrconnect://` QR code with your phone's signer
-  app (Amber, for example). The TV asks only for your public key, to read your follow list. Your
-  private key stays on the phone; the TV only makes a throwaway key for the pairing itself.
+  app (Amber, for example). The TV gets your public key, to read your follow list, and keeps the
+  session with your phone (as Sofa Podcasts does), so a build with posting unlocked can ask your
+  phone to sign. It never holds a private key.
+- **Settings → Hide adult streams:** on unless you switch it off (it asks first). Off, streams
+  marked for adults are listed with an 18+ tag. Kept on this TV only. Switched on while the
+  player is open (here or in another window), Channel Up and Down skip the hidden streams, going
+  by each stream's newest announcement (so one marked for adults, or ended, since the player
+  opened is skipped too), and if the one playing is for adults the player stops it and goes
+  straight back to Home, closing any dialog on the way. If this TV's storage
+  won't take the change, nothing changes and it says "Couldn't save this setting".
+
+## Posting and zaps (locked off in this version)
+
+Both are built, and both are off: `CHAT_POSTING` and `ZAPS` in `shared/features.ts` are `false`,
+as constants, so nothing at run time (no `.env`, storage or link) can switch them on. The build
+leaves out their screens, and the server their routes. `npm run check` scans the built page
+(`scripts/check-build.ts`): none of their API paths, screens or words may be in it. That scan
+checks strings, not every line of code: the app's general signing code is still in the build,
+so it refuses on its own any kind whose flag is off (chat 1311, zap requests 9734), even for a
+session approved by a test build. Ben approves
+turning each on, in a release of its own. `npm run build:unlocked` builds a test copy with both
+on, into `dist-unlocked/` (for screenshots and trying it; never installed).
+
+Both need you signed in, and **Allow posting** said once on the TV (Settings, or the first
+time): posts on Nostr are public and permanent. That approval belongs to the pairing: a new
+pairing asks again, and **Sign out** forgets the session, the approval and your key. A dialog
+acting for your account (Allow posting, Sign out, a post, a zap) is bound to that pairing and
+closes if it changes while it is open. What this TV has stored is the truth, across windows and
+after a suspend: approving, signing and signing out read it first (signing reads it again after
+the phone answers), and a sign-out is never undone by an older window writing its account back.
+A sign-in, sign-out or approval this TV's storage won't take is said plainly as that (not as
+"no answer" or "account changed"), never shown as done. Your
+phone approves each signature, and what it signs must be exactly what was asked, or it is not
+used.
+
+- **Chat:** with the chat open, **Say something** opens the on-screen keyboard (copied from Sofa
+  Podcasts; a plugged-in keyboard and paste work too). Your message is cleaned to one plain line
+  of at most 280 characters, then shown exactly as it will be posted, with **Post** and
+  **Cancel**. Post signs a kind 1311 with the stream's `a` tag on your phone and sends it to the
+  configured relays.
+- **Zap** (NIP-57), from the player, and only for a host who proved they host the stream
+  (NIP-53's host proof, or the announcement's own author). A stream naming a host without the
+  proof has no Zap button, only "Can't confirm who's streaming".
+  1. When Zap is pressed (never before), the host's Lightning address (`lud16`) is read afresh
+     from their profile. The local server
+     asks it for its LNURL-pay details: it must say `allowsNostr: true` and give a `nostrPubkey`,
+     with an https callback, and metadata naming that address. If not: "This streamer can't
+     receive zaps", and nothing else is offered (never a plain payment instead).
+  2. Choose 21, 100, 500 or 1,000 sats (or type another amount the address takes), and add a
+     comment if you like.
+  3. Your phone signs the zap request (kind 9734): the stream's `a` tag, the host's `p` tag, the
+     amount in millisats and the relays for the receipt, with your comment as its content. Only
+     the configured relays that are plain public addresses (`wss://host[:port]`, no path, query
+     or credentials) are named, and the dialog says which: the request goes to the Lightning
+     address's server and can end up public in the receipt. A private relay on an ordinary
+     public-looking name (`relay.mycompany.com`) can't be told apart from a public one, so it is
+     named too (accepted): keep such relays out of `NOSTR_RELAYS` on a TV that zaps.
+  4. The server checks it (signed, one stream, one host, the amount chosen, made in the last ten
+     minutes) and asks the callback for an invoice with `nostr=` (that zap request, exactly) and
+     `amount`. The invoice is checked in full (`shared/bolt11.ts`, from Sofa Podcasts):
+     its amount must be exactly the one asked, and its description hash must be the SHA-256 of
+     exactly that zap request. Every request is https, redirects included, to public hosts only
+     (`server/safe-fetch.ts`).
+  5. The invoice is shown as a QR code for your phone's wallet. The TV pays nothing.
+  6. **Zapped ⚡** shows only when the receipt (kind 9735) arrives: signed by the address's
+     `nostrPubkey`, with exactly this invoice as its `bolt11` (decoded in full, its description
+     hash the SHA-256 of the receipt's `description` exactly), and that description our own
+     signed zap request (the same id).
+
+  The QR code follows Sofa Podcasts' QR boost rules, simplified: it is made only when this PC's
+  clock is set automatically (NTP), and the server refuses an invoice with under 30 seconds left
+  or dated in the future. It is timed on the PC's monotonic clock from when it was asked for:
+  ten minutes at most (on both clocks), never past what the server worked out. It is hidden at
+  once when the two clocks disagree by more than five seconds, on Back and on Home. **Hide
+  code** hides it. When it goes, the TV says only "Code hidden. If you haven't paid it, check
+  your phone before making a new code."
+- **Zaps in chat:** shown as "⚡ 100 sats from Ben" (and the comment), only from receipts signed
+  by the key the host's Lightning address names, whose invoice decodes in full and was made for
+  exactly the zap request inside. That key is known only once Zap has been pressed for the host
+  (the chat never asks the host's address itself), so zaps show in chat from then on.
 
 ## Screenshots
 
@@ -70,7 +158,8 @@ npm start            # http://127.0.0.1:5178
 ```
 
 `npm run dev` runs Vite with the same `/api` on its own port, for working on the UI.
-`npm run check` runs svelte-check, the tests (vitest) and the build: run it before every commit.
+`npm run check` runs svelte-check, the tests (vitest), the build, and the scan of the built page
+(`scripts/check-build.ts`): run it before every commit.
 
 Settings live in `.env` (copy `.env.example`). Sofa Live needs no keys or secrets:
 
@@ -103,6 +192,13 @@ the chat is opened with the player's Chat button. (Info or F9 on a keyboard also
 Every key in the player shows the overlay for 4 seconds. A stream that fails shows a plain message
 with Retry (focused, so OK tries again) and Back to Home.
 
+Back is one step each press, however it arrives: the top dialog closes, else the top screen, and
+on Home Sofa is asked for its home screen. Screens and dialogs are kept in the app only; the
+browser's history holds just a guard entry and one entry above it, to catch the browser's own
+Back (Alt+Left, BrowserBack). So it never grows, and two Backs the browser delivers as one are
+one Back. A browser Back already on its way when the player leaves by itself (the stream ended,
+or was hidden) counts as a Back on Home: it can't be told from one pressed just after.
+
 ## Safety rules
 
 Everything from a relay or a stream host is untrusted.
@@ -130,8 +226,9 @@ Everything from a relay or a stream host is untrusted.
   whatever a playlist points at. Streams play through hls.js only: never the browser's own HLS,
   whose requests would not go through that loader.
 - **Relays:** `wss://` only, and only the ones the server's config names. If the config can't
-  be read, or isn't what the server sends, Sofa Live contacts no relay at all and says "Couldn't
-  load settings" with Retry. The built-in relays are used only when the server says so
+  be read, or its relay list isn't usable (missing, empty, more than 8, or any relay not
+  `wss://`), Sofa Live contacts no relay at all and says "Couldn't load settings" with Retry. A
+  usable relay list is used even without the config's `version` (that is only shown). The built-in relays are used only when the server says so
   (`NOSTR_RELAYS` not set at all). A `NOSTR_RELAYS` that is blank or has no usable relay stops
   the server from starting, rather than quietly reading from public relays instead, and so does
   a `.env` that is there but can't be read.
@@ -151,15 +248,20 @@ Everything from a relay or a stream host is untrusted.
   - pictures `https:`;
   - connections `https:` (streams) and `wss:` (relays) only.
 - **The server** serves the built page and `GET /api/config` (the relays), and nothing else. It
-  fetches nothing.
+  fetches nothing. (With zaps unlocked, it also has `GET /api/zap/info` and `POST
+  /api/zap/invoice`, the only things it fetches: see Posting and zaps. Locked, those paths are
+  unknown to it.)
   - It listens on 127.0.0.1 only.
   - It refuses any Host header but its own, for files as well as the API (no DNS rebinding).
   - The API needs the page's own Origin, if one is sent, plus the `x-sofa-live` header, which
-    another site cannot add without a CORS preflight that is never answered. GET only.
-- **No secrets:** none in the repo, and none needed. Signing in keeps only your public key and when you paired (in
-  this app's browser storage). The pairing key is thrown away once the phone has answered.
-- **Posting is off:** nothing in the app can post. Chat, zaps and reactions need Ben's approval
-  before they are built (see Not yet).
+    another site cannot add without a CORS preflight that is never answered. GET only (and the
+    zap invoice, POST, JSON, at most 32 KB, when unlocked).
+- **No secrets:** none in the repo, and none needed. Signing in keeps, in this app's browser
+  storage: your public key, a throwaway client key made for that pairing (it only identifies the
+  TV to your phone), your signer's public key and relays, and whether posting is allowed. The
+  pairing's one-time secret is dropped. Never a private key of yours.
+- **Posting is off in this version:** chat posting and zaps are locked off (see Posting and
+  zaps).
 - **Family TV:** streams marked for adults are left out. That means a NIP-36 `content-warning`, an
   `nsfw`-style tag (any of the event's tags, not only the few shown), or 🔞 in the title.
 
@@ -169,15 +271,28 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 1. **One stream per address:** its author's pubkey plus its `d` tag. The newest validly signed
    event wins, before anything else is checked, so a newer `ended` (or a newer mark for adults)
-   replaces an older `live`. That newest one is kept from read to read, so a later read that
-   brings only an older copy (a relay behind the others) can't bring the stream back. A forged
+   replaces an older `live`. That newest one is kept from read to read until it is too old to be
+   live, even through reads that leave the address out (one relay finishing is enough to call a
+   read complete), so a later read that brings only an older copy (a relay behind the others)
+   can't bring the stream back while the newer one is kept. It goes once it is too old to be live
+   (and any older copy is too old by then too), or past the 2,000-address limit below, after
+   which an older copy could show again. One dated more than 5 minutes ahead is never kept, so it can't
+   stand over correctly dated ones (a broadcaster's clock, corrected). At most 2,000 addresses
+   are kept, each with its newest announcement (a whole address goes, never just its newest):
+   past that, the streams on Home now (with this TV's Hide adult streams setting) stay first,
+   then the rest by their newest announcement, newest first. So a new announcement for an
+   address (an `ended`, say) is never dropped for older ones. A forged
    or damaged copy with the same id can't hide the real one (each copy is checked). Two
    addresses that give the same playlist are two streams, each with its own host and chat.
 2. **`status` is `live`.**
 3. **Fresh:**
    - updated (`created_at`) in the last 2 hours; or
-   - a long-running 24/7 stream (its `starts` at least 12 hours ago) that has been updated in the
+   - a long-running 24/7 stream (its `starts` at least 12 hours before that announcement was
+     made: the announcement's own dates, not the clock moving on) that has been updated in the
      last 24 hours.
+
+   So each announcement counts for one unbroken stretch: a stream that has aged out stays out
+   until a new announcement comes.
 
    Never dated more than 5 minutes in the future.
 4. **Playable:** a `streaming` tag that is an https `.m3u8` URL passing the checks above. The first such tag is used;
@@ -186,8 +301,9 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 **The host** is the `p` tag with the Host role (any case), because services such as zap.stream
 sign events with their own key, but only with NIP-53's proof (their signature over the stream's
-address): anyone can name anyone. Without the proof, the event's author is shown as the host,
-and the named person is never shown, nor counts as "someone you follow". Hosts' names and
+address): anyone can name anyone. Without the proof, the named person is never shown, nor
+counts as "someone you follow", and nobody is shown as the host: its tile (in every row, Radio
+included) and the player say "Announced by" the event's author (who signed it) instead. Hosts' names and
 pictures come from their kind 0 profiles.
 
 **Topic tags** are shown in lower case, without zap.stream's category prefixes
@@ -218,10 +334,21 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 | `tile/sofa-live.jpg` | Sofa's launcher tile, 1280×800, in the style of the Sofa Podcasts and Sofa Market tiles |
 | `public/brand/knowall*.png` | KnowAll AI's own logo, for the "by KnowAll AI" credit (header, Settings → About) |
 
+## Known limitations
+
+- **Two windows writing at the same moment.** What this TV has stored is the truth, but browser
+  storage has no transactions. If a second window of the app signs out in the instant between
+  this window's last read and its write of an approval, or signs in between this window's
+  pairing check and its sign-out, the later write wins. The TV runs one window, so this is
+  accepted.
+- **A stream the relays stop sending** stays on Home until it ages out (2 hours, or 24 for a
+  long-running one), unless a newer announcement ends it.
+
 ## Not yet
 
-- **Chat posting, zaps and reactions.** The chat is read-only. Anything that posts stays off
-  until Ben approves it. It would then ask to pair again with signing permissions.
+- **Reactions.** Chat posting and zaps are built but locked off (see Posting and zaps).
+- **Dictation for chat** (Sofa's voice input, as Sofa Podcasts' search has): it needs Sofa to
+  know this app's id, a change to Sofa itself.
 - **Signing in with a `bunker://` string** (only the QR code for now).
 - **Choosing relays on the TV.** They are set in `.env` and shown in Settings.
 - **Recordings** of past streams (NIP-53 `recording`), and planned streams (`status=planned`).
@@ -234,14 +361,19 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 | Path | What |
 |---|---|
 | `server/` | The local server: static files and `/api/config`, with the Host and Origin checks |
+| `server/zaps.ts`, `server/payments/`, `safe-fetch.ts` | Zaps (unlocked builds only): LNURL-pay, the zap request and invoice checks, BOLT 11 decoding, the NTP check, guarded fetches |
+| `shared/features.ts` | What this build can post or pay: `CHAT_POSTING` and `ZAPS`, both off |
+| `scripts/check-build.ts` | The scan `npm run check` runs on the built page |
 | `src/lib/live/streams.ts` | NIP-53 parsing, dedupe, freshness, URL and tag rules, Home's rows |
 | `src/lib/live/chat.ts`, `profiles.ts`, `follows.ts` | Live chat (kind 1311), profiles (kind 0), follow lists (kind 3) |
 | `src/lib/nostr/reader.ts` | Reading relays within budgets (one-shot and live) |
-| `src/lib/nostr/account.ts` | Read-only sign-in (NIP-46 `nostrconnect://`, `get_public_key` only) |
+| `src/lib/nostr/account.ts` | Sign-in (NIP-46 `nostrconnect://`), the kept session, signing on the phone, sending, all over bounded pools |
+| `src/lib/zaps.ts` | Zap requests and receipts (NIP-57) |
+| `src/lib/settings.ts` | The TV's own settings (Hide adult streams) |
 | `src/lib/player/live-player.svelte.ts` | hls.js, the https-only loader, plain error messages |
 | `src/lib/nav/` | Remote focus and the screen stack (copied from Sofa Podcasts) |
 | `src/ui/` | Svelte 5 screens, parts and dialogs |
-| `tests/` | vitest: stream rules, tags and URLs, chat, profiles and follows, relay budgets, the player, the server guards, and the whole app driven by remote keys |
+| `tests/` | vitest: stream rules, tags and URLs, chat, profiles and follows, relay budgets, pairing, the player, the server guards, zaps, the feature locks and build scan, posting and zaps as the unlocked build has them, and the whole app driven by remote keys |
 
 ## Contributing and security
 
