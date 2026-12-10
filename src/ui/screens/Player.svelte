@@ -22,7 +22,7 @@
    */
   import { onMount, tick, untrack } from 'svelte';
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
-  import { app } from '../../lib/app.svelte.ts';
+  import { ADULT_HIDDEN, app, STREAM_ENDED, type Current } from '../../lib/app.svelte.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import { isChannel, isInfo, isOk, withModifier } from '../../lib/nav/keys.ts';
   import { displayName } from '../../lib/live/profiles.ts';
@@ -45,11 +45,25 @@
     const every = setInterval(() => { clock = app.now(); }, CLOCK_MS);
     return () => clearInterval(every);
   });
-  // Everything about a stream comes from its newest kept announcement (app.current): what plays,
-  // whether it may, and where Up and Down go.
-  const current = $derived(app.current(streamKey, clock));
-  // Its details as now announced (else, while leaving, as the row had them).
-  const stream = $derived(current.playable ?? list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
+  /**
+   * The session: the announcement this stream plays by. Tuned (from a tile, or Up and Down) only
+   * if the newest kept announcement says it is live now (app.current, fresh by the clock); from
+   * then on it moves only to a newer signed announcement for the address. So the app forgetting
+   * it (too old to keep, past its limit, ranked again) changes nothing: it plays on.
+   */
+  interface Session { key: string; c: Current; tuned: boolean }
+  const tune = (key: string): Session => ({ key, c: app.current(key), tuned: app.whyNotTune(key) !== STREAM_ENDED });
+  let session = $state<Session>(untrack(() => tune(streamKey)));
+  $effect.pre(() => {
+    const key = streamKey;
+    const newest = app.current(key);
+    untrack(() => {
+      if (session.key !== key) session = tune(key);
+      else if (newest.at !== null && session.c.at !== null && newest.at > session.c.at) session = { key, c: newest, tuned: true };
+    });
+  });
+  // Its details as its session has them (else, while leaving, as the row had them).
+  const stream = $derived(session.c.playable ?? list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
   const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
   const host = $derived(stream ? displayName(stream.host, profile) : '');
   // A named host who never confirmed it: the one who announced it is shown, as that.
@@ -77,14 +91,20 @@
     if (playButton && document.activeElement !== playButton) focusEl(playButton);
   }
 
-  // Played: the newest announcement's playlist, restarted only when that URL changes, and never
-  // while it is hidden here (the player is leaving it, below).
-  const url = $derived(current.playable?.streamUrl ?? null);
-  const hidden = $derived(app.settings.hideAdult && current.adult);
+  // Played: the session's playlist, restarted only when that URL changes (paused, if the viewer
+  // had paused this stream), and never while it is hidden here or refused (it is leaving, below).
+  const hidden = $derived(app.settings.hideAdult && session.c.adult);
+  const url = $derived(hidden || !session.tuned ? null : session.c.playable?.streamUrl ?? null);
+  const playingKey = $derived(session.key);
+  let lastKey: string | null = null;
   $effect(() => {
-    if (!url || hidden) return;
-    const playing = url;
-    untrack(() => player.play(playing));
+    const playing = url, key = playingKey;
+    if (!playing) return;
+    untrack(() => {
+      const keepPause = lastKey === key && player.state === 'paused';
+      lastKey = key;
+      player.play(playing, { paused: keepPause });
+    });
   });
 
   /**
@@ -93,11 +113,7 @@
    * the family filter on) is skipped.
    */
   function tunable(now: number): LiveStream[] {
-    return list.filter((s) => {
-      if (s.key === streamKey) return true;
-      const c = app.current(s.key, now);
-      return c.stream !== null && !(app.settings.hideAdult && c.adult);
-    });
+    return list.filter((s) => s.key === streamKey || app.whyNotTune(s.key, now) === null);
   }
   // The same list for the keys and the hint, so they always agree.
   const tunableNow = $derived(tunable(clock));
@@ -111,14 +127,15 @@
     app.router.replace({ name: 'player', row, key: next.key });
   }
 
-  // Leave, stopping it now and going Home (closing any dialog on the way), if its newest
-  // announcement is marked for adults while they are hidden here (turned on here or in another
-  // window, or newly marked, even on an announcement with no playable URL), or if it can't be
-  // played any more (ended, or no usable playlist).
+  // Leave, stopping it now and going Home (closing any dialog on the way), if it couldn't be
+  // tuned (no longer live), or its session's announcement is marked for adults while they are
+  // hidden here (turned on here or in another window, or newly marked, even on an announcement
+  // with no playable URL), or a newer one ends it or leaves it with no usable playlist.
   const leaveBecause = $derived(
-    hidden ? 'Adult streams are hidden on this TV now'
-    : current.playable ? null
-    : current.ended ? 'This stream has ended'
+    hidden ? ADULT_HIDDEN
+    : !session.tuned ? STREAM_ENDED
+    : session.c.playable ? null
+    : session.c.ended ? STREAM_ENDED
     : 'This stream can’t be played any more',
   );
   let leaving = false;

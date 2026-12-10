@@ -50,7 +50,7 @@ let refuseWrites = false;
 
 let clockNow = NOW;
 
-async function start({ hideAdult, account = null, chessAt = NOW - 60, events }: { hideAdult?: boolean; account?: object | null; chessAt?: number; events?: Event[] } = {}) {
+async function start({ hideAdult, account = null, chessAt = NOW - 60, events, verify = signedEvent }: { hideAdult?: boolean; account?: object | null; chessAt?: number; events?: Event[]; verify?: (e: Event) => boolean } = {}) {
   store = new Map();
   if (hideAdult !== undefined) store.set(SETTINGS_KEY, JSON.stringify({ hideAdult }));
   if (account) store.set(ACCOUNT_KEY, JSON.stringify(account));
@@ -65,7 +65,7 @@ async function start({ hideAdult, account = null, chessAt = NOW - 60, events }: 
       liveEvent(late, { d: 'x', title: 'Late show', viewers: 25, topics: ['nsfw'], streaming: ADULT_URL }),
       liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, streaming: CHESS_URL, at: chessAt }),
     ]),
-    storage, now: () => clockNow, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
+    storage, now: () => clockNow, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify,
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
@@ -377,5 +377,116 @@ describe('review of 1db9949: navigation while the player’s step Home is on its
     key('Escape');
     await vi.waitFor(() => expect(screen().name).toBe('home'));
     expect(document.title.startsWith(HOME_MARKER)).toBe(false);
+  });
+});
+
+describe('review of 7ba9498: history, read entry by entry', () => {
+  const sofaAsked = () => document.title.startsWith(HOME_MARKER);
+  async function leaveAdult(account: object | null = null) {
+    await start({ hideAdult: false, account });
+    await openPlayer(`${late.pk}:x`);
+  }
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); flushSync(); };
+
+  it('the browser’s own Back (Alt+Left) right after leaving: one Back reaches Sofa', async () => {
+    await leaveAdult();
+    hiddenElsewhere();
+    expect(screen().name).toBe('home');
+    history.back();
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+    expect(screen().name).toBe('home');
+  });
+
+  it('Settings pressed twice right after leaving: one Settings, and one Back returns Home, the next reaches Sofa', async () => {
+    await leaveAdult();
+    hiddenElsewhere();
+    click($('settings'));
+    click($('settings'));
+    await settle();
+    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home', 'settings']);
+    key('Escape');
+    await vi.waitFor(() => expect(screen().name).toBe('home'));
+    await settle();
+    expect(sofaAsked()).toBe(false);
+    key('Escape');
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+  });
+
+  it('a dialog’s Back already on its way when the player leaves: it lands Home, and one more Back reaches Sofa', async () => {
+    await leaveAdult({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null });
+    click($('chat'));
+    click($('say'));
+    expect(dialogText()).toContain('Allow posting to Nostr?');
+    key('Escape'); // the dialog's Back, not landed yet
+    hiddenElsewhere();
+    await settle();
+    expect(screen().name).toBe('home');
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(sofaAsked()).toBe(false);
+    key('Escape');
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+    expect(screen().name).toBe('home');
+  });
+});
+
+describe('review of 7ba9498: a playing session and the cache', () => {
+  const goatHls = () => FakeHls.made.filter((h) => h.source === GOAT_URL);
+
+  it('plays on once its announcement is too old to keep, and through a family-setting re-rank', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    clockNow = NOW + 26 * 3600; // past the 25 h the cache keeps it
+    expect(app.setHideAdult(false)).toBe(true); // ranks the cache again: Goat cam is dropped
+    flushSync();
+    expect(app.current(`${goat.pk}:a`).at).toBeNull();
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(goatHls().every((h) => !h.destroyed)).toBe(true);
+    expect(toasts()).toEqual([]);
+  });
+
+  it('plays on when 2,000 newer, more-watched announcements push it out of the cache', async () => {
+    const base = liveEvent(chess, { d: 'm', viewers: 100, at: NOW - 10, streaming: CHESS_URL });
+    const crowd = Array.from({ length: 2000 }, (_, i) => ({ ...base, id: `c${i}`.padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `m${i}`] : t)) }));
+    // Copies, not re-signed: this check takes any, to stay quick.
+    await start({ verify: () => true });
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, ...crowd];
+    await app.refresh();
+    flushSync();
+    expect(app.current(`${goat.pk}:a`).at).toBeNull();
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(goatHls().every((h) => !h.destroyed)).toBe(true);
+  });
+
+  it('a tile from before Chess aged out can’t start it: refused with "This stream has ended", and the tile goes', async () => {
+    await start({ chessAt: NOW - FRESH_S + 10 });
+    clockNow = NOW + 11;
+    click(document.querySelector(`[data-key="live:${chess.pk}:b"]`));
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(toasts()).toEqual(['This stream has ended']);
+    expect(FakeHls.made.map((h) => h.source)).not.toContain(CHESS_URL);
+    expect(document.querySelector(`[data-key="live:${chess.pk}:b"]`)).toBeNull();
+  });
+
+  it('paused, then re-announced on a new playlist: it loads paused, and plays only when Play is pressed', async () => {
+    const plays = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    key('MediaPause');
+    expect(app.player.state).toBe('paused');
+    const MOVED = 'https://tv.example.org/a2.m3u8';
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, streaming: MOVED, at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    expect(FakeHls.made.at(-1)!.source).toBe(MOVED);
+    plays.mockClear();
+    FakeHls.made.at(-1)!.emit('hlsManifestParsed', { levels: [] });
+    expect(plays).not.toHaveBeenCalled();
+    expect(app.player.state).toBe('paused');
+    key('MediaPlay');
+    expect(plays).toHaveBeenCalled();
+    plays.mockRestore();
   });
 });

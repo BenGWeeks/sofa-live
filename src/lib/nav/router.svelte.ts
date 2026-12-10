@@ -45,6 +45,11 @@ interface Entry {
 }
 
 export const HOME_MARKER = '[sofa:home]';
+
+let routers = 0;
+
+const sameScreen = (a: Screen, b: Screen): boolean =>
+  a.name === b.name && (a.name !== 'player' || (b.name === 'player' && a.key === b.key && a.row === b.row));
 const GUARD = 'sofa-live:guard';
 
 export class Router {
@@ -56,20 +61,53 @@ export class Router {
   #baseTitle = 'Sofa Live';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #afterClose: (() => void) | null = null;
-  /** Set while home()'s step back through history is on its way; what is asked meanwhile waits for it. */
-  #settling = false;
+  /**
+   * The router's own record of the history entries it made, by index (each entry's state is
+   * `{ idx }`; 0 is the guard): what each shows (how many screens, how many dialogs), and whether
+   * it is dead (left behind by home(), stepped over). Every popstate is read from this record by
+   * the entry it lands on, never as "the one expected next".
+   */
+  #entries: { screens: number; dialogs: number; dead: boolean }[] = [];
+  /** This router's mark on its entries (another router's, an earlier page's, are not read). */
+  #id = ++routers;
+  /** The entry history is on, as far as the last popstate or push says. */
+  #at = 1;
+  /** Steps this router asked for that haven't landed yet (the browser's own Back is not counted). */
+  #inFlight = 0;
+  /** Of those, the ones already on their way when home() ran: they land on dead entries, and come back to Home's. */
+  #subsumed = 0;
+  /** The entry home() made Home's. */
+  #homeAt = 1;
+  /** What was asked while a step from before home() is still landing: done once it is back on Home's entry. */
   #waiting: (() => void)[] = [];
 
-  /** True, and `action` kept for later, while home()'s step back is on its way. */
+  get #settling(): boolean {
+    return this.#subsumed > 0;
+  }
+
+  /** True, and `action` kept for later, while a step from before home() is still landing. */
   #later(action: () => void): boolean {
     if (!this.#settling) return false;
     this.#waiting.push(action);
     return true;
   }
 
+  #stamp(win: Pick<Window, 'history'>, idx: number, method: 'push' | 'replace' = 'push'): void {
+    this.#entries.length = idx;
+    this.#entries[idx] = { screens: this.stack.length, dialogs: this.dialogs.length, dead: false };
+    this.#at = idx;
+    win.history[method === 'push' ? 'pushState' : 'replaceState']({ idx, router: this.#id }, '');
+  }
+
+  #step(delta: number): void {
+    this.#inFlight++;
+    history.go(delta);
+  }
+
   start(win: Window = window): void {
-    win.history.replaceState({ [GUARD]: true }, '');
-    win.history.pushState({ depth: 1, dialogs: 0 }, '');
+    win.history.replaceState({ [GUARD]: this.#id }, '');
+    this.#entries = [{ screens: 0, dialogs: 0, dead: false }];
+    this.#stamp(win, 1);
     win.addEventListener('popstate', (e) => this.#onPop(e.state as Record<string, unknown> | null, win));
   }
 
@@ -80,11 +118,13 @@ export class Router {
 
   push(screen: Screen): void {
     if (this.#later(() => this.push(screen))) return;
+    // Asked twice before it showed (two presses while home() stepped back): once is enough.
+    if (!this.dialogs.length && sameScreen(this.current.screen, screen)) return;
     this.dialogs = [];
     this.#remember();
     this.stack.push({ screen });
     this.restoreKey = null;
-    history.pushState({ depth: this.stack.length, dialogs: 0 }, '');
+    this.#stamp(window, this.#at + 1);
   }
 
   /** Change the top screen in place (the player moving to the next stream): no new history entry. */
@@ -96,73 +136,90 @@ export class Router {
   openDialog(dialog: Dialog): void {
     if (this.#later(() => this.openDialog(dialog))) return;
     this.dialogs.push({ dialog, returnFocus: document.activeElement as HTMLElement | null });
-    history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
+    this.#stamp(window, this.#at + 1);
+  }
+
+  /** Close the dialog at `index` and every one above it. */
+  closeDialogsFrom(index: number): void {
+    const n = this.dialogs.length - index;
+    if (n > 0) this.#step(-n);
   }
 
   /** Close the top dialog (as Back would); `after` runs once it has gone and the focus is back. */
-  /** Close the dialog at `index` and every one above it. */
-  closeDialogsFrom(index: number): void {
-    if (this.#later(() => this.closeDialogsFrom(index))) return;
-    const n = this.dialogs.length - index;
-    if (n > 0) history.go(-n);
-  }
-
   closeDialog(after?: () => void): void {
-    if (this.#later(() => this.closeDialog(after))) return;
     if (!this.dialogs.length) { after?.(); return; }
     this.#afterClose = after ?? null;
-    history.back();
+    this.#step(-1);
   }
 
   back(): void {
     if (this.#later(() => this.back())) return;
-    history.back();
+    this.#step(-1);
   }
 
   /**
-   * Straight to Home, closing any dialogs, in one step: the screens change now, and history goes
-   * back past every entry at once, so no dialog's entry can take the step instead.
+   * Straight to Home, closing any dialogs, with no step through history to race with: the entry
+   * history is on becomes Home's, and every other one is dead. Back from it lands on dead
+   * entries, which are stepped over (see #onPop) to the guard: Sofa's home screen, in one Back.
    */
   home(): void {
-    if (this.#later(() => this.home())) return;
-    const steps = this.stack.length - 1 + this.dialogs.length;
     this.#afterClose = null;
     this.dialogs = [];
     if (this.stack.length > 1) this.#popTo(1);
-    if (steps > 0) { this.#settling = true; history.go(-steps); }
+    this.#entries.forEach((e, i) => { if (i > 0) e.dead = true; });
+    this.#entries[this.#at] = { screens: 1, dialogs: 0, dead: false };
+    this.#homeAt = this.#at;
+    // A step already on its way (a dialog's Back) will land on a dead entry: it comes back here.
+    this.#subsumed = this.#inFlight;
+    history.replaceState({ idx: this.#at, router: this.#id }, '');
   }
 
   #onPop(state: Record<string, unknown> | null, win: Window): void {
-    if (this.#settling) {
-      // home()'s step back has landed (the screens already show Home): now what waited.
-      this.#settling = false;
-      if (!state?.[GUARD]) {
-        for (const action of this.#waiting.splice(0)) action();
-        return;
-      }
-      this.#waiting = [];
-    }
-    if (state?.[GUARD]) {
-      win.history.pushState({ depth: 1, dialogs: 0 }, '');
+    if (state?.[GUARD] !== this.#id && state?.router !== this.#id) return;
+    const subsumed = this.#subsumed > 0;
+    if (subsumed) this.#subsumed--;
+    if (this.#inFlight > 0) this.#inFlight--;
+    if (state[GUARD] === this.#id) {
+      // Back with nowhere left: from another screen to Home, from Home to Sofa's home screen.
+      this.#inFlight = 0;
+      this.#subsumed = 0;
+      const wasHome = this.stack.length === 1;
       this.dialogs = [];
-      if (this.stack.length > 1) this.#popTo(1);
-      else this.askSofaForHome();
+      if (!wasHome) this.#popTo(1);
+      this.#stamp(win, 1);
+      if (wasHome) this.askSofaForHome();
+      this.#settle();
       return;
     }
-    const depth = typeof state?.depth === 'number' ? state.depth : 1;
-    const dialogs = typeof state?.dialogs === 'number' ? state.dialogs : 0;
-    if (dialogs < this.dialogs.length) {
-      const closing = this.dialogs[dialogs];
-      this.dialogs = this.dialogs.slice(0, dialogs);
-      if (depth >= this.stack.length) {
+    const idx = typeof state?.idx === 'number' ? state.idx : 1;
+    const entry = this.#entries[idx];
+    this.#at = idx;
+    if (!entry || entry.dead) {
+      // Left behind by home(). A step from before it: back to Home's entry. The viewer's Back
+      // (ours, or the browser's own): on toward the guard, unless a step is already on its way.
+      if (subsumed) this.#step(this.#homeAt - idx);
+      else if (this.#inFlight === 0) this.#step(-1);
+      return;
+    }
+    // Forward, onto dialogs that are gone: back to where we were.
+    if (entry.dialogs > this.dialogs.length || entry.screens > this.stack.length) { this.#step(-1); return; }
+    if (entry.dialogs < this.dialogs.length) {
+      const closing = this.dialogs[entry.dialogs];
+      this.dialogs = this.dialogs.slice(0, entry.dialogs);
+      if (entry.screens >= this.stack.length) {
         const back = closing?.returnFocus;
         const after = this.#afterClose;
         this.#afterClose = null;
         queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); after?.(); });
-        return;
       }
     }
-    if (depth < this.stack.length) this.#popTo(depth);
+    if (entry.screens < this.stack.length) this.#popTo(entry.screens);
+    if (this.#inFlight === 0 && this.#subsumed === 0) this.#settle();
+  }
+
+  /** On a live entry with nothing on its way: what waited now happens, in order. */
+  #settle(): void {
+    for (const action of this.#waiting.splice(0)) action();
   }
 
   #popTo(depth: number): void {

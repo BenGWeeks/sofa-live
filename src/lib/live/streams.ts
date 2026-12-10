@@ -203,6 +203,8 @@ export interface Described {
   adult: boolean;
   /** Its status says it has ended. */
   ended: boolean;
+  /** When it was made (created_at): a newer one for the address replaces it. */
+  at: number;
 }
 
 /**
@@ -212,7 +214,7 @@ export interface Described {
 export function describeLiveEvent(event: Event): Described {
   const adult = markedAdult(event);
   const status = (tagValue(event, 'status') ?? '').trim().toLowerCase();
-  const none = { stream: null, adult, ended: status === 'ended' };
+  const none = { stream: null, adult, ended: status === 'ended', at: event.created_at };
   if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return none;
   const d = tagValue(event, 'd');
   if (d === undefined || d.length > MAX_D) return none;

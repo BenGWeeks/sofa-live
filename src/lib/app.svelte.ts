@@ -64,8 +64,10 @@ const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), 
 export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
 
 /** Signing in, when this TV's storage wouldn't keep it. */
+export const ADULT_HIDDEN = 'Adult streams are hidden on this TV now';
+export const STREAM_ENDED = 'This stream has ended';
 /** See LiveApp.current. */
-export interface Current { stream: LiveStream | null; playable: LiveStream | null; adult: boolean; ended: boolean }
+export interface Current { stream: LiveStream | null; playable: LiveStream | null; adult: boolean; ended: boolean; at: number | null }
 export type ApproveResult = 'approved' | 'changed' | 'not-saved';
 /** Tell the viewer how "Allow posting" went; true if it was allowed. */
 export function sayHowApprovalWent(result: ApproveResult): boolean {
@@ -525,14 +527,30 @@ export class LiveApp {
    * An address as its newest kept announcement has it at `now` (the one source of truth for the
    * player): `stream`, if it is live, playable and fresh, whatever this TV's family setting;
    * `playable`, the same but whatever the clock; `adult`, its newest mark for adults, even on
-   * an announcement with no playable URL; `ended`, if it says so. Nothing kept: all empty.
+   * an announcement with no playable URL; `ended`, if it says so; `at`, when it was made.
+   * Nothing kept (never, or no longer): all empty.
    * Cheap: the announcement was described (and its host proof checked) when it was kept.
    */
   current(key: string, now: number = this.now()): Current {
     const e = this.#latest.get(key);
-    if (!e) return { stream: null, playable: null, adult: false, ended: false };
+    if (!e) return { stream: null, playable: null, adult: false, ended: false, at: null };
     const d = this.#describe(e);
-    return { stream: liveAt(d, now, { hideAdult: false }), playable: d.stream, adult: d.adult, ended: d.ended };
+    return { stream: liveAt(d, now, { hideAdult: false }), playable: d.stream, adult: d.adult, ended: d.ended, at: d.at };
+  }
+
+  /**
+   * May a stream be tuned to now (from a tile, or Up and Down)? Null if so, else why not: it must
+   * be live and fresh by its newest kept announcement, and not hidden here.
+   */
+  whyNotTune(key: string, now: number = this.now()): string | null {
+    const c = this.current(key, now);
+    if (c.adult && this.settings.hideAdult) return ADULT_HIDDEN;
+    return c.stream ? null : STREAM_ENDED;
+  }
+
+  /** Home's streams again, by the clock now (a tile that has aged out goes). */
+  showNow(): void {
+    this.#showLatest(this.now());
   }
 
   rowStreams(id: Row['id']): LiveStream[] {
