@@ -3,12 +3,12 @@
    * Live chat beside the stream: plain text, names and pictures from profiles. Not focusable: the
    * remote keeps controlling the stream ("Say something", when posting is unlocked, is a player
    * button). With ZAPS unlocked, zaps show too ("⚡ 100 sats from Ben"), but only receipts signed
-   * by the key the host's Lightning address names.
+   * by the key the host's Lightning address names: known only once Zap has been pressed for this
+   * host (the chat never asks the host's address itself).
    */
   import { tick } from 'svelte';
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
-  import { zapApi } from '../../lib/zap-api.ts';
   import { parseZapReceipt, zapFilters } from '../../lib/zaps.ts';
   import { addMessage, chatFilters, parseChat, type ChatMessage } from '../../lib/live/chat.ts';
   import { displayName } from '../../lib/live/profiles.ts';
@@ -28,26 +28,6 @@
     // Closing the chat stops its name lookups too: waiting ones are dropped, one under way stopped.
     const lookups = new AbortController();
     const askNames = () => { timer = null; void app.wantProfiles(wanted, lookups.signal); wanted = []; };
-    let closeZaps: (() => void) | null = null;
-    if (ZAPS) {
-      // Zaps: only once the host's Lightning address has named the key its receipts are signed with.
-      const lud16 = app.profiles.get(host)?.lud16 ?? '';
-      if (lud16) {
-        void zapApi.info(lud16).then((info) => {
-          if (lookups.signal.aborted) return;
-          closeZaps = app.reader.subscribe(app.relays, zapFilters(target), {
-            onEvent: (event) => {
-              const z = parseZapReceipt(event, { address: target, host, nostrPubkey: info.nostrPubkey, verify: app.verify });
-              if (!z) return;
-              messages = addMessage(messages, { id: z.id, pubkey: z.sender, at: z.at, text: z.comment, zapSats: z.sats });
-              wanted.push(z.sender);
-              timer ??= setTimeout(askNames, 400);
-              void tick().then(() => list?.scrollTo({ top: list.scrollHeight }));
-            },
-          }, { maxEventsPerRelay: 500, maxChars: 4_000_000 });
-        }, () => undefined);
-      }
-    }
     const close = app.reader.subscribe(app.relays, chatFilters(target), {
       onEvent: (event) => {
         const m = parseChat(event, target, app.now(), app.verify);
@@ -60,7 +40,24 @@
       onCaughtUp: () => { status = 'live'; },
       onStopped: (reason) => { status = reason; },
     });
-    return () => { close(); closeZaps?.(); lookups.abort(); if (timer) clearTimeout(timer); };
+    return () => { close(); lookups.abort(); if (timer) clearTimeout(timer); };
+  });
+
+  // Zaps: only once the key the host's receipts are signed with is known (Zap was pressed).
+  const zapSigner = $derived(ZAPS ? app.zapSigners.get(host) ?? '' : '');
+  $effect(() => {
+    const target = address, signer = zapSigner;
+    if (!ZAPS || !signer) return;
+    const names = new AbortController();
+    return app.reader.subscribe(app.relays, zapFilters(target), {
+      onEvent: (event) => {
+        const z = parseZapReceipt(event, { address: target, host, nostrPubkey: signer, verify: app.verify });
+        if (!z) return;
+        messages = addMessage(messages, { id: z.id, pubkey: z.sender, at: z.at, text: z.comment, zapSats: z.sats });
+        void app.wantProfiles([z.sender], names.signal);
+        void tick().then(() => list?.scrollTo({ top: list.scrollHeight }));
+      },
+    }, { maxEventsPerRelay: 500, maxChars: 4_000_000 });
   });
 </script>
 

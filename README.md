@@ -36,8 +36,11 @@ only. Nothing is posted, zapped or reacted to from the TV.
 
 Both are built, and both are off: `CHAT_POSTING` and `ZAPS` in `shared/features.ts` are `false`,
 as constants, so nothing at run time (no `.env`, storage or link) can switch them on. The build
-leaves out their code, and `npm run check` scans the built page to be sure
-(`scripts/check-build.ts`): none of their API paths, screens or words may be in it. Ben approves
+leaves out their screens, and the server their routes. `npm run check` scans the built page
+(`scripts/check-build.ts`): none of their API paths, screens or words may be in it. That scan
+checks strings, not every line of code: the app's general signing code is still in the build,
+so it refuses on its own any kind whose flag is off (chat 1311, zap requests 9734), even for a
+session approved by a test build. Ben approves
 turning each on, in a release of its own. `npm run build:unlocked` builds a test copy with both
 on, into `dist-unlocked/` (for screenshots and trying it; never installed).
 
@@ -52,25 +55,32 @@ signature, and what it signs must be exactly what was asked, or it is not used.
   of at most 280 characters, then shown exactly as it will be posted, with **Post** and
   **Cancel**. Post signs a kind 1311 with the stream's `a` tag on your phone and sends it to the
   configured relays.
-- **Zap** (NIP-57), from the player:
-  1. The host's Lightning address (`lud16`) is read afresh from their profile. The local server
+- **Zap** (NIP-57), from the player, and only for a host who proved they host the stream
+  (NIP-53's host proof, or the announcement's own author). A stream naming a host without the
+  proof has no Zap button, only "Can't confirm who's streaming".
+  1. When Zap is pressed (never before), the host's Lightning address (`lud16`) is read afresh
+     from their profile. The local server
      asks it for its LNURL-pay details: it must say `allowsNostr: true` and give a `nostrPubkey`,
      with an https callback, and metadata naming that address. If not: "This streamer can't
      receive zaps", and nothing else is offered (never a plain payment instead).
   2. Choose 21, 100, 500 or 1,000 sats (or type another amount the address takes), and add a
      comment if you like.
   3. Your phone signs the zap request (kind 9734): the stream's `a` tag, the host's `p` tag, the
-     amount in millisats and the configured relays, with your comment as its content.
+     amount in millisats and the relays for the receipt, with your comment as its content. Only
+     the configured relays that are plain public addresses (`wss://host[:port]`, no path, query
+     or credentials) are named, and the dialog says which: the request goes to the Lightning
+     address's server and can end up public in the receipt.
   4. The server checks it (signed, one stream, one host, the amount chosen, made in the last ten
      minutes) and asks the callback for an invoice with `nostr=` (that zap request, exactly) and
-     `amount`. The invoice is checked in full (`server/payments/bolt11.ts`, from Sofa Podcasts):
+     `amount`. The invoice is checked in full (`shared/bolt11.ts`, from Sofa Podcasts):
      its amount must be exactly the one asked, and its description hash must be the SHA-256 of
      exactly that zap request. Every request is https, redirects included, to public hosts only
      (`server/safe-fetch.ts`).
   5. The invoice is shown as a QR code for your phone's wallet. The TV pays nothing.
   6. **Zapped ⚡** shows only when the receipt (kind 9735) arrives: signed by the address's
-     `nostrPubkey`, with exactly this invoice as its `bolt11`, and a signed zap request for this
-     stream and host inside it.
+     `nostrPubkey`, with exactly this invoice as its `bolt11` (decoded in full, its description
+     hash the SHA-256 of the receipt's `description` exactly), and that description our own
+     signed zap request (the same id).
 
   The QR code follows Sofa Podcasts' QR boost rules, simplified: it is made only when this PC's
   clock is set automatically (NTP), and the server refuses an invoice with under 30 seconds left
@@ -80,7 +90,9 @@ signature, and what it signs must be exactly what was asked, or it is not used.
   code** hides it. When it goes, the TV says only "Code hidden. If you haven't paid it, check
   your phone before making a new code."
 - **Zaps in chat:** shown as "⚡ 100 sats from Ben" (and the comment), only from receipts signed
-  by the key the host's Lightning address names.
+  by the key the host's Lightning address names, whose invoice decodes in full and was made for
+  exactly the zap request inside. That key is known only once Zap has been pressed for the host
+  (the chat never asks the host's address itself), so zaps show in chat from then on.
 
 ## Run it
 

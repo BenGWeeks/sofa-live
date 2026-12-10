@@ -54,3 +54,4 @@ export function lightningAddress(value: unknown): string {
   const v = value.trim().toLowerCase();
   return v.length <= 254 && LN_ADDRESS.test(v) ? v : '';
 }
+

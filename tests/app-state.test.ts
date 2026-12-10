@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FAILED, LiveApp, MAX_LOOKUPS, PROFILE_CACHE } from '../src/lib/app.svelte.ts';
 import { ConfigError, parseConfig } from '../src/lib/api.ts';
-import { FRESH_S } from '../src/lib/live/streams.ts';
+import { FRESH_S, MAX_STREAMS } from '../src/lib/live/streams.ts';
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { loadSettings, saveSettings, SETTINGS_KEY } from '../src/lib/settings.ts';
@@ -253,6 +253,20 @@ describe('Settings → Hide adult streams', () => {
     for (const raw of ['{bad', 'null', '{"hideAdult":"no"}', '{"hideAdult":0}']) { m.set(SETTINGS_KEY, raw); expect(loadSettings(s).hideAdult, raw).toBe(true); }
     saveSettings(s, { hideAdult: false });
     expect(loadSettings(s)).toEqual({ hideAdult: false });
+  });
+
+  it('hidden streams don’t use up Home’s places: 80 busier adult streams and one family one show the family one', async () => {
+    const busy = Array.from({ length: MAX_STREAMS }, (_, i) => liveEvent(person(), { d: `x${i}`, viewers: 1000 + i, topics: ['nsfw'], streaming: `https://tv.example.org/x${i}.m3u8` }));
+    const family = liveEvent(host1, { d: 'f', viewers: 1, streaming: 'https://tv.example.org/f.m3u8' });
+    const a = make(new FakeReader([...busy, family]));
+    await a.start();
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
+    // Shown again when the setting is switched off (then the cut is the 80 busiest, marked 18+).
+    a.setHideAdult(false);
+    expect(a.streams).toHaveLength(MAX_STREAMS);
+    expect(a.streams.every((s) => s.adult)).toBe(true);
+    a.setHideAdult(true);
+    expect(a.streams.map((s) => s.pubkey)).toEqual([host1.pk]);
   });
 
   it('streams marked for adults are left out; switched off, they show, marked adult (the tile says 18+)', async () => {

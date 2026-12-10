@@ -126,6 +126,17 @@ describe('the account across windows', () => {
   });
 });
 
+describe('only what this build can post', () => {
+  it('chat unlocked, zaps not: a zap request (or any other kind) never reaches the phone', async () => {
+    const tv = windowOf(shared(mine));
+    await tv.app.start();
+    for (const kind of [9734, 1, 3]) {
+      await expect(tv.app.sign({ ...chat(), kind }, tv.app.pairing)).rejects.toThrow(/can’t post that/);
+    }
+    expect(tv.asked).toEqual([]);
+  });
+});
+
 describe('signing out', () => {
   it('if this TV’s storage won’t forget the sign-in, it isn’t called signed out', async () => {
     const store = shared(mine);

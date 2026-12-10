@@ -8,7 +8,7 @@
  * have chosen private ones, and the signed-in key would be asked about on the wrong relays).
  */
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
-import { CHAT_POSTING } from '../../shared/features.ts';
+import { CHAT_POSTING, ZAPS } from '../../shared/features.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
@@ -57,6 +57,9 @@ export interface AppDeps {
 export class PairingChanged extends Error {}
 /** Posting hasn't been allowed (Settings, or the first post, asks). */
 export class NotAllowed extends Error {}
+/** The kinds this build may ask the phone to sign: chat (1311) and zap requests (9734), each only if unlocked. */
+const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
+
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
@@ -80,6 +83,11 @@ export class LiveApp {
   /** Streams found to carry sound only: key → the playlist address it was found on. */
   audioOnly = new SvelteMap<string, string>();
   account = $state<Account | null>(null);
+  /**
+   * The key each host's Lightning address signs zap receipts with: learned only when Zap is
+   * pressed (nothing is asked of a host's address before), then used for zaps in their chat.
+   */
+  zapSigners = new SvelteMap<string, string>();
   /** The TV's own settings (Hide adult streams). */
   settings = $state<Settings>({ hideAdult: true });
   /** The streams shown: without those marked for adults, unless Settings says otherwise. */
@@ -370,6 +378,8 @@ export class LiveApp {
    * allowed, or if the pairing has changed (before or while the phone was asked).
    */
   async sign(template: EventTemplate, pairing: string | null, signal?: AbortSignal): Promise<VerifiedEvent> {
+    // Only what this build can post, whatever was approved before (a session from an unlocked build).
+    if (!SIGNABLE.has(template.kind)) throw new NotAllowed('This version can’t post that');
     const account = this.account;
     if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
     if (!this.approved) throw new NotAllowed('Posting isn’t allowed yet');

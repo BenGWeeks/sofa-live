@@ -19,7 +19,7 @@ import { FakeHls, fakeFactory } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
 
-const host = person(), noZaps = person(), me = person(), fan = person(), lnServer = person();
+const host = person(), noZaps = person(), me = person(), fan = person(), lnServer = person(), service = person();
 const LUD16 = 'host@pay.example.org';
 const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
 
@@ -42,6 +42,8 @@ async function start(approvedAt: number | null = null) {
   reader = new FakeReader([
     liveEvent(host, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
     liveEvent(noZaps, { d: 'b', title: 'Chess', viewers: 20, streaming: 'https://tv.example.org/b.m3u8' }),
+    // Names the goat farmer as its host, who never agreed (no proof).
+    liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
     profileEvent(host, { name: 'Goat Farmer', lud16: LUD16 }),
     profileEvent(noZaps, { name: 'Chess Club' }),
     profileEvent(me, { name: 'Ben' }),
@@ -272,6 +274,49 @@ describe('zaps (unlocked build)', () => {
     expect(focusedKey()).toBe('zap-send');
   });
 
+  it('a host who never proved it: no Zap button, "Can’t confirm who’s streaming", and nothing is asked', async () => {
+    await start(5);
+    await openPlayer(`${service.pk}:c`);
+    expect($('zap')).toBeNull();
+    expect($('zap-unproven')!.textContent).toBe('Can’t confirm who’s streaming');
+    // Even if the dialog is opened some other way: it refuses before asking anything.
+    const stream = app.streams.find((s) => s.key === `${service.pk}:c`)!;
+    expect(stream.hostProven).toBe(false);
+    app.router.openDialog({ kind: 'zap', stream: { ...stream, host: host.pk }, pairing: app.pairing ?? undefined });
+    flushSync();
+    await vi.waitFor(() => expect($('zap-unproven')).toBeTruthy());
+    expect(dialogText()).toContain('Can’t confirm who’s streaming');
+    expect($('zap-send')).toBeNull();
+    expect(fetches).toEqual([]);
+    expect(signed).toEqual([]);
+  });
+
+  it('a playback error doesn’t take the focus from an open dialog; Retry gets it once the dialog closes', async () => {
+    await start(5);
+    await openPlayer(`${host.pk}:a`);
+    click($('zap'));
+    await vi.waitFor(() => expect($('zap-send')).toBeTruthy());
+    const inDialog = document.activeElement;
+    expect(inDialog?.closest('[role="dialog"]')).toBeTruthy();
+    FakeHls.made.at(-1)!.emit('hlsError', { fatal: true, type: 'networkError', details: 'manifestLoadError' });
+    flushSync();
+    await vi.waitFor(() => expect($('retry')).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).toBe(inDialog);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    flushSync();
+    await vi.waitFor(() => expect((document.activeElement as HTMLElement | null)?.dataset.key).toBe('retry'));
+  });
+
+  it('the account menu doesn’t say it never posts, in a build that can', async () => {
+    await start(5);
+    click($('account'));
+    await vi.waitFor(() => expect($('account-sign-out')).toBeTruthy());
+    const text = document.querySelector('[aria-label="Your account"]')!.textContent!;
+    expect(text).not.toContain('never posts');
+    expect(text).toContain('your phone approves each one');
+  });
+
   it('Hide code: the code goes, and it says to check the phone', async () => {
     await start(5);
     await openPlayer(`${host.pk}:a`);
@@ -284,11 +329,21 @@ describe('zaps (unlocked build)', () => {
     expect($('zap-phone')!.textContent).toContain('check your phone before making a new code');
   });
 
-  it('zaps show in chat, only when signed by the key the host’s address names', async () => {
+  it('zaps show in chat, only when signed by the key the host’s address names (known once Zap was pressed)', async () => {
     await start(5);
     await openPlayer(`${host.pk}:a`);
     click($('chat'));
     const address = `30311:${host.pk}:a`;
+    // Opening the chat asks nothing of the host's Lightning address, and shows no zaps yet.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fetches).toEqual([]);
+    expect(reader.subscriptions.some((x) => x.filters.some((f) => f.kinds?.includes(9735)))).toBe(false);
+    // Zap pressed (then closed): the address is asked, and from then on the chat shows zaps.
+    click($('zap'));
+    await vi.waitFor(() => expect($('zap-send')).toBeTruthy());
+    expect(fetches.map((f) => f.url)).toEqual([`/api/zap/info?address=${encodeURIComponent(LUD16)}`]);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    flushSync();
     const sub = await vi.waitFor(() => { const s = reader.subscriptions.find((x) => x.filters.some((f) => f.kinds?.includes(9735) && f['#a'])); expect(s).toBeTruthy(); return s!; });
     const request = finalizeEvent({ kind: 9734, created_at: NOW, content: 'Love the goats', tags: [['relays', 'wss://relay.example.org'], ['amount', '100000'], ['p', host.pk], ['a', address]] }, fan.sk);
     const bolt11 = signedInvoice({ amount: '1u', timestamp: NOW, descriptionHash: sha256(JSON.stringify(request)) }).invoice;

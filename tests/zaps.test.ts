@@ -69,6 +69,20 @@ describe('the zap request (kind 9734)', () => {
     expect(() => zapRequestTemplate({ address: ADDRESS, host: host.pk, sats: 21, relays: [], comment: '', now: 1 })).toThrow();
   });
 
+  it('names only plain public relays for the receipt: no private relay, path, query or credentials', () => {
+    const t = zapRequestTemplate({ address: ADDRESS, host: host.pk, sats: 21, now: 1, comment: '', relays: [
+      'wss://relay.private.example.org/inbox?token=secret', 'wss://192.168.1.20', 'wss://relay.lan', 'wss://u:p@nos.lol',
+      'wss://nos.lol/', 'wss://relay.damus.io:4443', 'ws://plain.example.org', 'wss://nos.lol',
+    ] });
+    expect(t.tags[0]).toEqual(['relays', 'wss://nos.lol', 'wss://relay.damus.io:4443']);
+    expect(() => zapRequestTemplate({ address: ADDRESS, host: host.pk, sats: 21, now: 1, comment: '', relays: ['wss://relay.home', 'wss://x.org/a?t=1'] })).toThrow(/public/);
+    // The server refuses a request naming any other kind.
+    const now = NOW_MS / 1000;
+    for (const bad of ['wss://relay.example.org/inbox', 'wss://relay.example.org?t=1', 'wss://10.0.0.1', 'wss://u:p@relay.example.org']) {
+      expect(() => checkZapRequest(zapRequest(100, { tags: [['relays', bad], ['amount', '100000'], ['p', host.pk], ['a', ADDRESS]] }), 100, now), bad).toThrow(/public relays/);
+    }
+  });
+
   it('the server takes only a signed one, for one stream and host, for the amount chosen, made now', () => {
     const now = NOW_MS / 1000;
     expect(checkZapRequest(zapRequest(100), 100, now).kind).toBe(9734);
@@ -179,6 +193,31 @@ describe('zap receipts (kind 9735)', () => {
     expect(parseZapReceipt(receipt({ bolt11: signedInvoice({ amount: '5u', timestamp: NOW_MS / 1000 }).invoice }), check)).toBeNull();
     expect(parseZapReceipt(receipt({ description: '{not json' }), check)).toBeNull();
     expect(parseZapReceipt(receipt({ description: JSON.stringify(zapRequest(100, { tags: [['relays', ...RELAYS], ['amount', '100000'], ['p', host.pk], ['a', `30311:${service.pk}:other`]] })) }), check)).toBeNull();
+  });
+
+  it('the invoice must be made for exactly this description: another person’s request with our invoice is not our zap', () => {
+    // The review's case: a provider-signed receipt with our real invoice, but someone else's signed
+    // request (same host, stream and amount) as its description.
+    const theirs = zapRequest(100, { comment: 'not from them', by: stranger });
+    expect(parseZapReceipt(receipt({ description: JSON.stringify(theirs) }), check)).toBeNull();
+    // The same request, written with other bytes (spacing): not what the invoice was made for.
+    expect(parseZapReceipt(receipt({ description: JSON.stringify(request, null, 1) }), check)).toBeNull();
+    // An invoice with no description hash, or a damaged one (checksum), or an unsigned-looking one.
+    expect(parseZapReceipt(receipt({ bolt11: signedInvoice({ amount: '1u', timestamp: NOW_MS / 1000 }).invoice }), check)).toBeNull();
+    const last = invoice.at(-1) === 'q' ? 'p' : 'q';
+    expect(parseZapReceipt(receipt({ bolt11: invoice.slice(0, -1) + last }), check)).toBeNull();
+    expect(parseZapReceipt(receipt({ bolt11: 'lnbc1u1notaninvoice' }), check)).toBeNull();
+  });
+
+  it('watching for our own zap: the description must be our request (its id), and the invoice ours', () => {
+    expect(parseZapReceipt(receipt(), { ...check, invoice, requestId: request.id })).not.toBeNull();
+    expect(parseZapReceipt(receipt(), { ...check, invoice, requestId: zapRequest(100).id })).toBeNull();
+    // Someone else's zap of the same amount, a moment later: its own invoice and request; not ours.
+    const theirs = zapRequest(100, { by: stranger });
+    const theirInvoice = signedInvoice({ amount: '1u', timestamp: NOW_MS / 1000, descriptionHash: sha256(JSON.stringify(theirs)) }).invoice;
+    const theirReceipt = receipt({ bolt11: theirInvoice, description: JSON.stringify(theirs) });
+    expect(parseZapReceipt(theirReceipt, check)).toMatchObject({ sender: stranger.pk }); // a zap, for the chat
+    expect(parseZapReceipt(theirReceipt, { ...check, invoice, requestId: request.id })).toBeNull();
   });
 
   it('reads the amount from the invoice', () => {

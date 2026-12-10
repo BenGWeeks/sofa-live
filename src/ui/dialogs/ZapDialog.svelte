@@ -19,7 +19,7 @@
   import { displayName, newestProfiles } from '../../lib/live/profiles.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { ApiError, zapApi } from '../../lib/zap-api.ts';
-  import { parseZapReceipt, receiptFilters, zapRequestTemplate } from '../../lib/zaps.ts';
+  import { NO_RECEIPT_RELAY, parseZapReceipt, receiptFilters, receiptRelays, UNPROVEN, zapRequestTemplate } from '../../lib/zaps.ts';
   import { whenCanPost } from '../social.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
@@ -33,8 +33,9 @@
   const HIDDEN = 'Code hidden. If you haven’t paid it, check your phone before making a new code.';
   const TOO_LITTLE = 'That code had too little time left. Make a new one.';
 
-  let step = $state<'checking' | 'cant' | 'failed' | 'choose' | 'signing' | 'fetching' | 'qr' | 'zapped'>('checking');
+  let step = $state<'checking' | 'unproven' | 'cant' | 'failed' | 'choose' | 'signing' | 'fetching' | 'qr' | 'zapped'>('checking');
   let info = $state.raw<ZapInfo | null>(null);
+  let cantWhy = $state('Their Nostr profile has no Lightning address that takes zaps.');
   let amount = $state(100);
   let comment = $state('');
   let invoice = $state.raw<ZapInvoice | null>(null);
@@ -52,9 +53,15 @@
   const sats = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'sat' : 'sats'}`;
   const amounts = $derived(info ? ZAP_AMOUNTS.filter((a) => a >= info!.minSats && a <= info!.maxSats) : ZAP_AMOUNTS);
 
+  /** Where the receipt will be posted (named in the zap request): shown before it is signed. */
+  const receiptTo = receiptRelays(app.relays).map((r) => r.slice('wss://'.length));
+
   async function check() {
     step = 'checking';
     error = '';
+    // Only a host who proved they host this stream gets zapped; and not without a public relay for the receipt.
+    if (!stream.hostProven) { step = 'unproven'; return; }
+    if (!receiptTo.length) { cantWhy = NO_RECEIPT_RELAY; step = 'cant'; return; }
     // The host's Lightning address, from their profile as it is now.
     let lud16 = '';
     try {
@@ -66,6 +73,7 @@
     try {
       info = await zapApi.info(lud16);
       if (gone) return;
+      app.zapSigners.set(stream.host, info.nostrPubkey);
       if (!amounts.includes(amount)) amount = amounts[0] ?? info.minSats;
       step = 'choose';
     } catch (e) {
@@ -126,7 +134,7 @@
       now = at;
       invoice = got;
       step = 'qr';
-      watch(got);
+      watch(got, request.id);
     } catch (e) {
       if (gone) return;
       error = (e as Error).message || 'That didn’t work. Try again.';
@@ -134,12 +142,12 @@
     }
   }
 
-  /** The receipt for exactly this invoice, signed by the address's key: then it is zapped. */
-  function watch(got: ZapInvoice) {
+  /** The receipt for exactly this invoice and our own request, signed by the address's key: then it is zapped. */
+  function watch(got: ZapInvoice, requestId: string) {
     stopWatching?.();
     stopWatching = app.reader.subscribe(app.relays, receiptFilters(stream.host, app.now() - 120), {
       onEvent: (event) => {
-        const receipt = parseZapReceipt(event, { address: stream.address, host: stream.host, nostrPubkey: got.nostrPubkey, verify: app.verify, invoice: got.invoice });
+        const receipt = parseZapReceipt(event, { address: stream.address, host: stream.host, nostrPubkey: got.nostrPubkey, verify: app.verify, invoice: got.invoice, requestId });
         if (!receipt || invoice?.id !== got.id) return;
         invoice = null;
         step = 'zapped';
@@ -198,9 +206,13 @@
   {#if step === 'checking'}
     <p class="muted" aria-busy="true">Checking whether {host} can receive zaps…</p>
     <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button></div>
+  {:else if step === 'unproven'}
+    <p data-key="zap-unproven">{UNPROVEN}</p>
+    <p class="muted small">The stream names a host who hasn’t confirmed it, so there is no one to zap.</p>
+    <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>OK</button></div>
   {:else if step === 'cant'}
     <p data-key="zap-cant">{CANT_ZAP}.</p>
-    <p class="muted small">Their Nostr profile has no Lightning address that takes zaps.</p>
+    <p class="muted small">{cantWhy}</p>
     <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>OK</button></div>
   {:else if step === 'failed'}
     <p role="alert">{error}</p>
@@ -225,7 +237,7 @@
       <button class="btn" data-focusable data-key="zap-send" disabled={step !== 'choose'} onclick={zap}>Zap {sats(amount)}</button>
       <button class="btn" data-focusable onclick={() => app.router.closeDialog()}>Cancel</button>
     </div>
-    <p class="muted small">Your phone signs the zap, then shows a code for your Lightning wallet to pay. Zaps are public.</p>
+    <p class="muted small">Your phone signs the zap, then shows a code for your Lightning wallet to pay. Zaps are public: the receipt goes to {receiptTo.join(', ')}.</p>
   {:else if step === 'qr' && invoice}
     <div class="pay">
       <QrCode text={`lightning:${invoice.invoice}`.toUpperCase()} />

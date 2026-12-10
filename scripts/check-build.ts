@@ -82,5 +82,6 @@ if (asScript) {
     console.error(problems.join('\n'));
     process.exit(1);
   }
-  console.log(`build matches this version: chat posting and zaps off (${loaded} files loaded from index.html)`);
+  // Only what was checked: the flags, and that no file holds posting's or zaps' strings.
+  console.log(`build scan passed: CHAT_POSTING and ZAPS are false, and no file holds a posting or zap path, screen or word (${loaded} files loaded from index.html)`);
 }

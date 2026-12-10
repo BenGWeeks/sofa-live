@@ -3,12 +3,15 @@
    * The account menu, dropped down from the account button: who is signed in (shown, not
    * focusable), what that is used for, and Sign out. Back closes it.
    */
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { app, SIGN_OUT_FAILED } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import { shortNpub } from '../../lib/nostr/text.ts';
   import Avatar from '../parts/Avatar.svelte';
 
   const router = app.router;
+  /** Anything in this build can post (a chat message, a zap request). */
+  const POSTS = CHAT_POSTING || ZAPS;
   const pubkey = $derived(app.account?.pubkey ?? '');
   const profile = $derived(pubkey ? app.profiles.get(pubkey) : undefined);
   const name = $derived(pubkey ? displayName(pubkey, profile) : '');
@@ -31,7 +34,9 @@
         {#if pubkey && profile?.name}<p class="muted small">{shortNpub(pubkey)}</p>{/if}
       </div>
     </div>
-    <p class="muted small">Read-only: Sofa Live uses your follow list to put streams from people you follow first. It never posts.</p>
+    <p class="muted small">{POSTS
+      ? 'Sofa Live uses your follow list to put streams from people you follow first. It posts only when you choose to (after “Allow posting”), and your phone approves each one.'
+      : 'Read-only: Sofa Live uses your follow list to put streams from people you follow first. It never posts.'}</p>
     <button class="btn item danger" data-focusable data-autofocus data-key="account-sign-out" onclick={signOut}>Sign out</button>
   </div>
 </div>

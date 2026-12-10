@@ -17,7 +17,8 @@
 import { createHash } from 'node:crypto';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
 import { CANT_ZAP, lightningAddress, MAX_ZAP_COMMENT, MAX_ZAP_SATS, type ZapInfo, type ZapInvoice, type ZapInvoiceRequest } from '../shared/zaps.ts';
-import { decodeInvoice, InvoiceError, type DecodedInvoice } from './payments/bolt11.ts';
+import { decodeInvoice, InvoiceError, type DecodedInvoice } from '../shared/bolt11.ts';
+import { receiptRelay } from '../shared/hosts.ts';
 import { clockSynced as systemClockSynced, type ClockSynced } from './payments/clock-sync.ts';
 import { safeFetchText } from './safe-fetch.ts';
 
@@ -103,7 +104,8 @@ export function checkZapRequest(value: unknown, sats: number, nowS: number): Eve
   if (a.length !== 1 || !/^30311:[0-9a-f]{64}:/.test(a[0]![1] ?? '')) fail('it must name one stream');
   if (amount.length !== 1 || amount[0]![1] !== String(sats * 1000)) fail('its amount isn’t the one chosen');
   const list = relays.length === 1 ? relays[0]!.slice(1) : [];
-  if (!list.length || list.length > 8 || !list.every((r) => /^wss:\/\/[^\s@/]+/.test(r))) fail('it must name the relays for its receipt');
+  // Plain public relays only (wss://host[:port]): nothing private, no path or token, goes out in it.
+  if (!list.length || list.length > 8 || !list.every((r) => receiptRelay(r) === r)) fail('it must name public relays for its receipt (wss://host only)');
   return e;
 }
 

@@ -123,11 +123,13 @@
     };
   });
 
-  // A failure: focus Retry, so OK tries again.
+  // A failure: focus Retry, so OK tries again; but not from under an open dialog (a zap, a post):
+  // then once it has closed.
   $effect(() => {
     if (player.state !== 'error') return;
     overlay = true;
-    void tick().then(() => focusEl(document.querySelector<HTMLElement>('[data-key="retry"]')));
+    if (app.router.dialogs.length) return;
+    void tick().then(() => { if (!app.router.dialogs.length) focusEl(document.querySelector<HTMLElement>('[data-key="retry"]')); });
   });
 </script>
 
