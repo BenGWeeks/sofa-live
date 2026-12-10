@@ -72,11 +72,24 @@
   });
 
   function go(step: -1 | 1) {
-    if (list.length < 2) return;
-    const i = Math.max(0, list.findIndex((s) => s.key === streamKey));
-    const next = list[(i + step + list.length) % list.length]!;
+    // Skipping any the family filter hides now (it may have been turned on since the player opened).
+    const along = list.filter((s) => s.key === streamKey || !(app.settings.hideAdult && s.adult));
+    if (along.length < 2) return;
+    const i = Math.max(0, along.findIndex((s) => s.key === streamKey));
+    const next = along[(i + step + along.length) % along.length]!;
     app.router.replace({ name: 'player', row, key: next.key });
   }
+
+  // The family filter turned on (here, or in another window) while an adult stream plays: leave it.
+  let leaving = false;
+  $effect(() => {
+    if (leaving || !app.settings.hideAdult || !stream?.adult) return;
+    leaving = true;
+    untrack(() => {
+      app.toast('Adult streams are hidden on this TV now');
+      app.router.back();
+    });
+  });
 
   function onKey(e: KeyboardEvent): boolean {
     if (withModifier(e)) return false;

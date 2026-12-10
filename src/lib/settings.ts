@@ -20,6 +20,7 @@ export function loadSettings(storage: Pick<Storage, 'getItem'>): Settings {
   }
 }
 
-export function saveSettings(storage: Pick<Storage, 'setItem'>, settings: Settings): void {
-  try { storage.setItem(SETTINGS_KEY, JSON.stringify({ hideAdult: settings.hideAdult })); } catch { /* storage full: this session only */ }
+/** False if storage refused it (full, or blocked): then the setting is not changed. */
+export function saveSettings(storage: Pick<Storage, 'setItem'>, settings: Settings): boolean {
+  try { storage.setItem(SETTINGS_KEY, JSON.stringify({ hideAdult: settings.hideAdult })); return true; } catch { return false; }
 }

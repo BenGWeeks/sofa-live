@@ -12,6 +12,7 @@ vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
 import { LiveApp, PairingChanged } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, pairingId, type Account } from '../src/lib/nostr/account.ts';
 import { SETTINGS_KEY } from '../src/lib/settings.ts';
+import { MAX_KNOWN } from '../src/lib/live/streams.ts';
 import { liveEvent } from './fixtures.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
@@ -168,7 +169,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     const pairing = b.app.pairing; // B's "Allow posting" was opened for this
     expect(a.app.signOut()).toBe('signed-out');
     // B hasn't heard yet (no storage event), and the person confirms.
-    expect(b.app.approve(pairing)).toBe(false);
+    expect(b.app.approve(pairing)).toBe('changed');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
     expect(b.app.account).toBeNull();
     a.app.reconcileAccount();
@@ -183,12 +184,12 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     const pairing = b.app.pairing;
     // Another pairing stored meanwhile (signed in as someone else elsewhere): refused, left alone.
     store.m.set(ACCOUNT_KEY, JSON.stringify(theirs));
-    expect(b.app.approve(pairing)).toBe(false);
+    expect(b.app.approve(pairing)).toBe('changed');
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual(theirs);
     // The same pairing: only approvedAt changes in what is stored.
     store.m.set(ACCOUNT_KEY, JSON.stringify({ ...mine, approvedAt: null }));
     b.app.reconcileAccount();
-    expect(b.app.approve(b.app.pairing)).toBe(true);
+    expect(b.app.approve(b.app.pairing)).toBe('approved');
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual({ ...mine, approvedAt: NOW });
   });
 
@@ -199,7 +200,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     // The same pairing, stored again elsewhere with other relays; this window still has the old copy.
     const newer = { ...mine, approvedAt: null, session: { ...SESSION, bunker: { ...SESSION.bunker, relays: ['wss://relay2.example.org'] } } };
     store.m.set(ACCOUNT_KEY, JSON.stringify(newer));
-    expect(b.app.approve(b.app.pairing)).toBe(true);
+    expect(b.app.approve(b.app.pairing)).toBe('approved');
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual({ ...newer, approvedAt: NOW });
   });
 
@@ -269,5 +270,51 @@ describe('review of d5ab9af: Hide adult streams across windows', () => {
     one.setHideAdult(false);
     window.dispatchEvent(new Event('focus'));
     expect(two.visible).toHaveLength(1);
+  });
+});
+
+describe('review of a391ff7: what a refused write says, and does', () => {
+  it('a refused approval write is "not-saved", not "changed": nothing changes, here or in storage', async () => {
+    const store = shared({ ...mine, approvedAt: null });
+    const tv = windowOf(store);
+    await tv.app.start();
+    store.storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    expect(tv.app.approve(tv.app.pairing)).toBe('not-saved');
+    expect(tv.app.approved).toBe(false);
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual({ ...mine, approvedAt: null });
+  });
+
+  it('Hide adult streams that storage won’t take is not switched: no tile goes, and focus has nothing to undo', async () => {
+    const store = shared(null);
+    store.m.set(SETTINGS_KEY, JSON.stringify({ hideAdult: false }));
+    const reader = new FakeReader([liveEvent(friend, { d: 'x', topics: ['nsfw'], streaming: 'https://tv.example.org/x.m3u8' })]);
+    const tv = new LiveApp({ reader, storage: store.storage, now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent });
+    apps.push(tv);
+    await tv.start();
+    unwatch.push(tv.watchAccount(window));
+    expect(tv.visible).toHaveLength(1);
+    store.storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    expect(tv.setHideAdult(true)).toBe(false);
+    expect(tv.settings.hideAdult).toBe(false);
+    expect(tv.visible).toHaveLength(1);
+    window.dispatchEvent(new Event('focus'));
+    expect(tv.settings.hideAdult).toBe(false);
+    expect(tv.visible).toHaveLength(1);
+  });
+});
+
+describe('review of a391ff7: the cap ranks with this TV’s setting', () => {
+  it('with Hide adult streams off, the playable adult stream outlives 2,000 newer ended ones, read after read', async () => {
+    const store = shared(null);
+    store.m.set(SETTINGS_KEY, JSON.stringify({ hideAdult: false }));
+    const adult = liveEvent(friend, { d: 'adult', at: NOW - 600, topics: ['nsfw'], streaming: 'https://tv.example.org/x.m3u8' });
+    const base = liveEvent(pal, { at: NOW - 60, status: 'ended' });
+    const ended = Array.from({ length: MAX_KNOWN }, (_, i) => ({ ...base, id: `e${i}`.padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `e${i}`] : t)) }));
+    const reader = new FakeReader([adult, ...ended]);
+    // Copies, not re-signed: this check takes any, to stay quick.
+    const tv = new LiveApp({ reader, storage: store.storage, now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: () => true });
+    apps.push(tv);
+    await tv.start();
+    expect(tv.visible.map((s) => s.key)).toEqual([`${friend.pk}:adult`]);
   });
 });

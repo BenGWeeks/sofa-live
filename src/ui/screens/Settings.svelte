@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
-  import { app, sayHowSignOutWent } from '../../lib/app.svelte.ts';
+  import { app, SAVE_FAILED, sayHowApprovalWent, sayHowSignOutWent } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
   const POSTS = CHAT_POSTING || ZAPS;
@@ -20,11 +20,14 @@
   }
 
   function toggleAdult() {
-    if (!app.settings.hideAdult) { app.setHideAdult(true); app.toast('Adult streams hidden'); return; }
+    if (!app.settings.hideAdult) {
+      if (app.setHideAdult(true)) app.toast('Adult streams hidden'); else app.toast(SAVE_FAILED, 'error');
+      return;
+    }
     app.router.openDialog({
       kind: 'confirm', title: 'Show adult streams?', confirmLabel: 'Show them',
       body: 'Streams their makers marked for adults (a content warning, an nsfw tag, or 🔞) will be listed, with an 18+ tag. Anyone using this TV will see them.',
-      onConfirm: () => { app.setHideAdult(false); app.toast('Adult streams shown, tagged 18+'); },
+      onConfirm: () => { if (app.setHideAdult(false)) app.toast('Adult streams shown, tagged 18+'); else app.toast(SAVE_FAILED, 'error'); },
     });
   }
 
@@ -34,7 +37,7 @@
     app.router.openDialog({
       kind: 'confirm', title: 'Allow posting to Nostr?', confirmLabel: 'Allow posting', pairing,
       body: 'Posts on Nostr are public and permanent: they can’t really be deleted. Sofa Live only posts when you choose to (a chat message, or a zap), shows you exactly what it will post first, and your signer app on your phone approves each one.',
-      onConfirm: () => { if (app.approve(pairing)) app.toast('Posting allowed', 'ok'); else app.toast('Signed-in account changed', 'error'); },
+      onConfirm: () => { sayHowApprovalWent(app.approve(pairing)); },
     });
   }
 </script>

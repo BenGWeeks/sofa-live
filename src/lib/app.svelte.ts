@@ -64,6 +64,15 @@ const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), 
 export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
 
 /** Signing in, when this TV's storage wouldn't keep it. */
+export type ApproveResult = 'approved' | 'changed' | 'not-saved';
+/** Tell the viewer how "Allow posting" went; true if it was allowed. */
+export function sayHowApprovalWent(result: ApproveResult): boolean {
+  if (result === 'approved') app.toast('Posting allowed', 'ok');
+  else app.toast(result === 'changed' ? 'Signed-in account changed' : SAVE_FAILED, 'error');
+  return result === 'approved';
+}
+/** A setting (or "Allow posting") this TV couldn't write to its storage. */
+export const SAVE_FAILED = 'Couldn’t save this setting. Try again.';
 export const SIGN_IN_FAILED = 'Couldn’t sign in: this TV couldn’t save your sign-in. Try again.';
 
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
@@ -203,7 +212,7 @@ export class LiveApp {
       // The newest announcement per address wins, whichever read brought it: an older copy can't
       // bring back a stream that has ended or was marked for adults since. Nothing is dropped
       // for not being sent (but it must still be live by the clock).
-      this.#latest = updateLatest(this.#latest, events, this.verify, { now: at });
+      this.#latest = updateLatest(this.#latest, events, this.verify, { now: at, hideAdult: this.settings.hideAdult });
       this.#showLatest(at);
       if (complete) this.confirmed = true;
       this.partial = !complete;
@@ -372,7 +381,7 @@ export class LiveApp {
     const stored = loadSettings(this.storage);
     if (stored.hideAdult === this.settings.hideAdult) return;
     this.settings = stored;
-    this.#showLatest(this.now());
+    this.#rerank();
   }
 
   /** Reconcile the account and settings on a change from another window, and on coming back (shown again, resumed). */
@@ -402,14 +411,18 @@ export class LiveApp {
    * approval is refused and nothing is written. Only the approval is changed in what was read,
    * so an old account is never written back over a sign-out.
    */
-  approve(pairing: string | null): boolean {
+  /**
+   * "Allow posting", for the pairing it was asked for: 'changed' if this TV signed out or in as
+   * someone else meanwhile (in another window, too), 'not-saved' if storage refused the write.
+   */
+  approve(pairing: string | null): ApproveResult {
     this.reconcileAccount();
     const stored = loadAccount(this.storage);
-    if (!stored?.session || !this.stillSignedIn(pairing) || !samePairing(stored, this.account)) return false;
+    if (!stored?.session || !this.stillSignedIn(pairing) || !samePairing(stored, this.account)) return 'changed';
     const next: Account = { ...stored, approvedAt: this.now() };
-    if (!saveAccount(this.storage, next)) return false;
+    if (!saveAccount(this.storage, next)) return 'not-saved';
     this.account = next;
-    return true;
+    return 'approved';
   }
 
   #stopSigning(): void {
@@ -454,11 +467,24 @@ export class LiveApp {
   }
 
   /** Settings → Hide adult streams. */
-  setHideAdult(hide: boolean): void {
-    this.settings = { ...this.settings, hideAdult: hide };
-    saveSettings(this.storage, this.settings);
-    this.#showLatest(this.now());
+  /**
+   * Hide adult streams, or show them: false, and nothing changes, if storage refused the write
+   * (storage is the truth, so an unsaved value would only be undone by the next focus).
+   */
+  setHideAdult(hide: boolean): boolean {
+    const next = { ...this.settings, hideAdult: hide };
+    if (!saveSettings(this.storage, next)) return false;
+    this.settings = next;
+    this.#rerank();
     if (!hide) void this.wantProfiles(this.visible.map((s) => s.host));
+    return true;
+  }
+
+  /** The kept announcements ranked again with the current setting (see updateLatest), then shown. */
+  #rerank(): void {
+    const now = this.now();
+    this.#latest = updateLatest(this.#latest, [], this.verify, { now, hideAdult: this.settings.hideAdult });
+    this.#showLatest(now);
   }
 
   /**

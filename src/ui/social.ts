@@ -3,7 +3,7 @@
  * that can sign, and posting allowed once on the TV. Only feature code (CHAT_POSTING, ZAPS) uses
  * this, so a locked build has none of it.
  */
-import { app } from '../lib/app.svelte.ts';
+import { app, sayHowApprovalWent } from '../lib/app.svelte.ts';
 
 export const ALLOW_POSTING_BODY = 'Posts on Nostr are public and permanent: they can’t really be deleted. Sofa Live only posts when you choose to (a chat message, or a zap), shows you exactly what it will post first, and your signer app on your phone approves each one.';
 
@@ -17,9 +17,9 @@ export function whenCanPost(then: (pairing: string) => void): void {
   app.router.openDialog({
     kind: 'confirm', title: 'Allow posting to Nostr?', body: ALLOW_POSTING_BODY, confirmLabel: 'Allow posting', pairing,
     onConfirm: () => {
-      // Refused if this TV signed out or in as someone else meanwhile (in another window, too).
-      if (!app.approve(pairing)) { app.toast('Signed-in account changed', 'error'); return; }
-      app.toast('Posting allowed', 'ok');
+      // Refused if this TV signed out or in as someone else meanwhile (in another window, too),
+      // or if storage refused the write.
+      if (!sayHowApprovalWent(app.approve(pairing))) return;
       then(pairing);
     },
   });

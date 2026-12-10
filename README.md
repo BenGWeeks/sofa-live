@@ -30,7 +30,10 @@ only. Nothing is posted, zapped or reacted to from the TV.
   session with your phone (as Sofa Podcasts does), so a build with posting unlocked can ask your
   phone to sign. It never holds a private key.
 - **Settings → Hide adult streams:** on unless you switch it off (it asks first). Off, streams
-  marked for adults are listed with an 18+ tag. Kept on this TV only.
+  marked for adults are listed with an 18+ tag. Kept on this TV only. Switched on while the
+  player is open (here or in another window), Channel Up and Down skip the hidden streams, and
+  if the one playing is for adults the player leaves it, back to Home. If this TV's storage
+  won't take the change, nothing changes and it says "Couldn't save this setting".
 
 ## Posting and zaps (locked off in this version)
 
@@ -51,7 +54,8 @@ acting for your account (Allow posting, Sign out, a post, a zap) is bound to tha
 closes if it changes while it is open. What this TV has stored is the truth, across windows and
 after a suspend: approving, signing and signing out read it first (signing reads it again after
 the phone answers), and a sign-out is never undone by an older window writing its account back.
-A sign-in or sign-out this TV's storage won't take is said plainly, never shown as done. Your
+A sign-in, sign-out or approval this TV's storage won't take is said plainly as that (not as
+"no answer" or "account changed"), never shown as done. Your
 phone approves each signature, and what it signs must be exactly what was asked, or it is not
 used.
 
@@ -220,14 +224,21 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
    read complete), so a later read that brings only an older copy (a relay behind the others)
    can't bring the stream back. One dated more than 5 minutes ahead is never kept, so it can't
    stand over correctly dated ones (a broadcaster's clock, corrected). At most 2,000 addresses
-   are kept; past that, ones that could be shown go last. A forged
+   are kept, each with its newest announcement (a whole address goes, never just its newest):
+   past that, the streams on Home now (with this TV's Hide adult streams setting) stay first,
+   then the rest by their newest announcement, newest first. So a new announcement for an
+   address (an `ended`, say) is never dropped for older ones. A forged
    or damaged copy with the same id can't hide the real one (each copy is checked). Two
    addresses that give the same playlist are two streams, each with its own host and chat.
 2. **`status` is `live`.**
 3. **Fresh:**
    - updated (`created_at`) in the last 2 hours; or
-   - a long-running 24/7 stream (its `starts` at least 12 hours ago) that has been updated in the
+   - a long-running 24/7 stream (its `starts` at least 12 hours before that announcement was
+     made: the announcement's own dates, not the clock moving on) that has been updated in the
      last 24 hours.
+
+   So each announcement counts for one unbroken stretch: a stream that has aged out stays out
+   until a new announcement comes.
 
    Never dated more than 5 minutes in the future.
 4. **Playable:** a `streaming` tag that is a public https `.m3u8`. The first such tag is used;
@@ -267,6 +278,16 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 | `assets/brand/logo-512.png` | The mark, 512×512 (`rsvg-convert -w 512 -h 512 assets/brand/logo.svg -o assets/brand/logo-512.png`) |
 | `tile/sofa-live.jpg` | Sofa's launcher tile, 1280×800, in the style of the Sofa Podcasts and Sofa Market tiles |
 | `public/brand/knowall*.png` | KnowAll AI's own logo, for the "by KnowAll AI" credit (header, Settings → About) |
+
+## Known limitations
+
+- **Two windows writing at the same moment.** What this TV has stored is the truth, but browser
+  storage has no transactions. If a second window of the app signs out in the instant between
+  this window's last read and its write of an approval, or signs in between this window's
+  pairing check and its sign-out, the later write wins. The TV runs one window, so this is
+  accepted.
+- **A stream the relays stop sending** stays on Home until it ages out (2 hours, or 24 for a
+  long-running one), unless a newer announcement ends it.
 
 ## Not yet
 

@@ -11,24 +11,25 @@
   import Frame from './Frame.svelte';
 
   let pairing = $state<Pairing | null>(null);
-  let failed = $state(false);
+  // Why the last try failed: no phone answered, or it did but this TV couldn't save the sign-in.
+  let failed = $state<'no-answer' | 'not-saved' | null>(null);
   let gone = false;
 
   function begin() {
-    failed = false;
+    failed = null;
     pairing?.cancel();
     // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
-    if (!app.relays.length) { pairing = null; failed = true; return; }
+    if (!app.relays.length) { pairing = null; failed = 'no-answer'; return; }
     const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
     mine.paired.then((paired) => {
       if (gone || pairing !== mine) return;
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
-      if (!app.signIn(paired)) { app.toast(SIGN_IN_FAILED, 'error'); failed = true; return; }
+      if (!app.signIn(paired)) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
       app.toast('Signed in', 'ok');
       app.router.closeDialog();
     }, () => {
       if (gone || pairing !== mine) return;
-      failed = true;
+      failed = 'no-answer';
     });
   }
 
@@ -43,8 +44,10 @@
   <div class="pair">
     {#if pairing}<QrCode text={pairing.uri} />{/if}
     <div class="side">
-      {#if failed}
-        <p>No answer from a signer app. Try again?</p>
+      {#if failed === 'not-saved'}
+        <p data-key="pair-failed">Your phone answered, but this TV couldn’t save your sign-in. Try again?</p>
+      {:else if failed}
+        <p data-key="pair-failed">No answer from a signer app. Try again?</p>
       {:else}
         <p>Scan this with your signer app (Amber, for example), then approve on your phone.</p>
       {/if}

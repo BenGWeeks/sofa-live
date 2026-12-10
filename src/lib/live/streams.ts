@@ -9,7 +9,8 @@
  *     before the status check, so a newer "ended" replaces an older "live".
  *  2. status = live.
  *  3. Fresh: updated (created_at) in the last 2 hours; or a long-running 24/7 stream (its
- *     `starts` at least 12 hours ago) that is still being updated (in the last 24 hours).
+ *     `starts` at least 12 hours before that announcement was made: the event's own word, not
+ *     the clock moving on) that is still being updated (in the last 24 hours).
  *     Never from the future (beyond a few minutes of clock difference).
  *  4. A `streaming` URL that is https, on a public host, and an HLS playlist (.m3u8).
  *  5. Not marked for adults (a content-warning tag, an nsfw tag, or 🔞 in the title): this is a
@@ -29,7 +30,7 @@ import { isPublicHost, plainLine, publicHttpsUrl } from '../nostr/text.ts';
 export const LIVE_KIND = 30311;
 /** Updated within this long: live. */
 export const FRESH_S = 2 * 60 * 60;
-/** A stream that started at least this long ago is a long-running (24/7) one... */
+/** A stream announced at least this long after it started is a long-running (24/7) one... */
 export const LONG_RUNNING_S = 12 * 60 * 60;
 /** ...and stays listed while it is updated at least this often. */
 export const LONG_RUNNING_FRESH_S = 24 * 60 * 60;
@@ -183,12 +184,14 @@ function seconds(value: string | undefined): number | null {
 
 /**
  * Is it still live by the clock? Updated recently, or a long-running stream still updated
- * now and then.
+ * now and then. Long-running is the announcement's own say (it had been running 12 hours when
+ * it was made), never the clock moving on: so each announcement is fresh for one unbroken
+ * stretch, and a stream that has aged out stays out until a new announcement comes.
  */
 export function isFresh(updatedAt: number, starts: number | null, now: number): boolean {
   if (updatedAt > now + FUTURE_SLACK_S) return false;
   if (updatedAt >= now - FRESH_S) return true;
-  const longRunning = starts !== null && starts <= now - LONG_RUNNING_S;
+  const longRunning = starts !== null && starts <= updatedAt - LONG_RUNNING_S;
   return longRunning && updatedAt >= now - LONG_RUNNING_FRESH_S;
 }
 
@@ -310,10 +313,13 @@ export const MAX_KNOWN = 2000;
  * may still send the older copy. Kept until too old to be live; announcements dated further in
  * the future than the clock allows never enter it, so they can't stand over a correct one.
  *
- * At most MAX_KNOWN addresses: past that, ones that could be shown are kept before hidden ones
- * (ended, or marked for adults), newest first in each.
+ * At most MAX_KNOWN addresses, and a whole address goes, never just its newest announcement:
+ * past the limit, the streams Home shows now (with this TV's "Hide adult streams" setting) are
+ * kept first, then the rest by their newest announcement, newest first. So a new announcement
+ * (an "ended", say) for an address is never dropped for older ones, and the streams on screen
+ * are never pushed out by a flood of hidden ones.
  */
-export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now }: { now: number }): Map<string, Event> {
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult }: { now: number; hideAdult: boolean }): Map<string, Event> {
   const next = new Map<string, Event>(known);
   const inTime = events.filter((e) => typeof e.created_at === 'number' && e.created_at <= now + FUTURE_SLACK_S);
   for (const e of newestByAddress(inTime, verify)) {
@@ -324,9 +330,9 @@ export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[],
   const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
   for (const [key, e] of next) if (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S) next.delete(key);
   if (next.size <= MAX_KNOWN) return next;
-  const shown = (e: Event) => parseLiveEvent(e, now, { hideAdult: true }) !== null;
-  const ranked = [...next].map(([key, e]) => ({ key, e, shown: shown(e) }))
-    .sort((a, b) => Number(b.shown) - Number(a.shown) || newestFirst(a.e, b.e));
+  const onHome = new Set(streamsOf(next.values(), now, { hideAdult }).map((s) => s.key));
+  const ranked = [...next].map(([key, e]) => ({ key, e, onHome: onHome.has(key) }))
+    .sort((a, b) => Number(b.onHome) - Number(a.onHome) || newestFirst(a.e, b.e));
   return new Map(ranked.slice(0, MAX_KNOWN).map(({ key, e }) => [key, e]));
 }
 
