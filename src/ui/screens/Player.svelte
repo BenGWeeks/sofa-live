@@ -55,6 +55,9 @@
   function hideOverlay() {
     // Errors stay on screen until dealt with.
     if (player.state === 'error') return;
+    // Not under a dialog (Say something, Zap): taking the focus back to Play would take the remote
+    // away from it. Wait until it closes.
+    if (app.router.dialogs.length) { showOverlay(); return; }
     overlay = false;
     // Hidden: OK goes back to meaning Play/Pause.
     if (playButton && document.activeElement !== playButton) focusEl(playButton);
@@ -217,6 +220,10 @@
   .meta :global(.icon) { width: 2rem; height: 2rem; }
   .dot { margin: 0 0.2rem; }
   .bottom { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
+  /* One line, always: Up and Down change stream here, so a wrapped second line of buttons could
+     not be reached with the remote. With the chat open the hint goes under them, to make room. */
+  .bottom .row { flex-wrap: nowrap; }
+  .chat-open .bottom { flex-direction: column; align-items: flex-start; gap: 1.2rem; }
   .hint { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: var(--text-min); font-weight: 700; }
   .hint :global(.icon) { width: 1.8rem; height: 1.8rem; }
 </style>

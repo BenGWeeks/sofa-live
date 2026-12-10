@@ -14,6 +14,7 @@ import { ACCOUNT_KEY, PERMISSIONS } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { ZAP_REQUEST_KIND } from '../src/lib/zaps.ts';
 import App from '../src/ui/App.svelte';
+import { OVERLAY_MS } from '../src/ui/screens/Player.svelte';
 import { FakeHls, fakeFactory } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
@@ -220,6 +221,55 @@ describe('zaps (unlocked build)', () => {
     flushSync();
     await vi.waitFor(() => expect(dialogText()).toContain('Zapped ⚡'));
     expect(sub.closed).toBe(true);
+  });
+
+  it('the player’s overlay timer leaves a dialog’s focus alone (the remote stays in the dialog)', async () => {
+    await start(5);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await openPlayer(`${host.pk}:a`);
+    click($('zap'));
+    await vi.waitFor(() => expect($('zap-send')).toBeTruthy());
+    const inDialog = document.activeElement;
+    expect(inDialog?.closest('[role="dialog"]')).toBeTruthy();
+    vi.advanceTimersByTime(OVERLAY_MS * 3);
+    flushSync();
+    expect(document.activeElement).toBe(inDialog);
+    expect(document.querySelector('.overlay.shown')).toBeTruthy();
+  });
+
+  it('with the remote: Down goes amount → comment → Zap, never past the comment to Cancel', async () => {
+    await start(5);
+    await openPlayer(`${host.pk}:a`);
+    click($('zap'));
+    await vi.waitFor(() => expect($('zap-send')).toBeTruthy());
+    // Where things are at 1080p (measured from the real dialog).
+    const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top }) as DOMRect;
+    const at: Record<string, DOMRect> = {
+      'zap-amt-21': box(257, 392, 430, 475), 'zap-amt-100': box(450, 392, 621, 475), 'zap-amt-500': box(641, 392, 813, 475),
+      'zap-amt-1000': box(833, 392, 1005, 475), 'zap-amt-other': box(1025, 392, 1197, 475),
+      'zap-comment': box(257, 511, 566, 594), 'zap-send': box(257, 630, 521, 713),
+    };
+    const place = (el: Element): DOMRect | null => {
+      const key = (el as HTMLElement).dataset?.key;
+      if (key && at[key]) return at[key];
+      if (el.closest('[role="dialog"]') && el instanceof HTMLButtonElement && el.textContent?.trim() === 'Cancel') return box(549, 630, 723, 713);
+      if ((el as HTMLElement).hasAttribute?.('data-focus-row')) {
+        const kids = [...el.querySelectorAll('[data-focusable]')].map(place).filter((r): r is DOMRect => !!r);
+        return box(257, Math.min(...kids.map((r) => r.top)), 1663, Math.max(...kids.map((r) => r.bottom)));
+      }
+      return null;
+    };
+    Element.prototype.getBoundingClientRect = function () { return place(this) ?? box(0, 0, 0, 0); };
+    Element.prototype.getClientRects = function () { const r = place(this); return (r ? [r] : []) as unknown as DOMRectList; };
+    const remote = (key: string) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); flushSync(); };
+    const focusedKey = () => (document.activeElement as HTMLElement | null)?.dataset.key;
+    expect(focusedKey()).toBe('zap-amt-100');
+    remote('ArrowRight');
+    expect(focusedKey()).toBe('zap-amt-500');
+    remote('ArrowDown');
+    expect(focusedKey()).toBe('zap-comment');
+    remote('ArrowDown');
+    expect(focusedKey()).toBe('zap-send');
   });
 
   it('Hide code: the code goes, and it says to check the phone', async () => {

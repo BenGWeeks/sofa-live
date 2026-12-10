@@ -215,13 +215,13 @@
       {/each}
       <button class="btn amount" class:on={!amounts.includes(amount)} aria-pressed={!amounts.includes(amount)} data-focusable data-key="zap-amt-other" disabled={step !== 'choose'} onclick={otherAmount}>{amounts.includes(amount) ? 'Other' : amount.toLocaleString('en')}</button>
     </div>
-    <div class="row">
+    <div class="row" data-focus-row>
       <button class="btn" data-focusable data-key="zap-comment" disabled={step !== 'choose'} onclick={editComment}>{comment ? 'Edit comment' : 'Add a comment'}</button>
       {#if comment}<p class="comment">“{comment}”</p>{/if}
     </div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if step === 'signing'}<p role="status">Approve the zap on your phone…</p>{:else if step === 'fetching'}<p role="status" class="muted">Getting the invoice…</p>{/if}
-    <div class="row">
+    <div class="row" data-focus-row>
       <button class="btn" data-focusable data-key="zap-send" disabled={step !== 'choose'} onclick={zap}>Zap {sats(amount)}</button>
       <button class="btn" data-focusable onclick={() => app.router.closeDialog()}>Cancel</button>
     </div>
