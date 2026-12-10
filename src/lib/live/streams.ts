@@ -64,6 +64,8 @@ export interface LiveStream {
   summary: string;
   /** Public https only; '' for none (a generated gradient is shown instead). */
   image: string;
+  /** The event's `thumb` (zap.stream's own snapshot), public https only, '' for none: shown if `image` is missing or won't load. */
+  thumb: string;
   /** Public https HLS playlist. */
   streamUrl: string;
   /** current_participants, if the event says. */
@@ -237,6 +239,7 @@ export function describeLiveEvent(event: Event): Described {
       title,
       summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
       image: publicHttpsUrl(tagValue(event, 'image')),
+      thumb: publicHttpsUrl(tagValue(event, 'thumb')),
       streamUrl,
       viewers: count(tagValue(event, 'current_participants')),
       topics: topicTags(event.tags),

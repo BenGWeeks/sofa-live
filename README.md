@@ -42,6 +42,10 @@ only. Nothing is posted, zapped or reacted to from the TV.
     Stop leave the player, and an error (or an open dialog) keeps them on screen until it is
     dealt with.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
+- **Stream pictures** (tiles, and the player for radio): the announcement's `image`; if it has
+  none, or it won't load (an error, or still not loaded about 12 seconds after it is on screen),
+  its `thumb` (zap.stream's snapshot); else a gradient with the title. Each picture that fails
+  isn't tried again until the stream's announcement brings another.
   - A stream starts (from a tile, or Up and Down) only if its newest announcement says it is
     live now: a tile that has aged out or ended since says "This stream has ended" and goes, and
     Up and Down skip such streams. Once playing, it plays on (even after this TV stops keeping
