@@ -67,7 +67,7 @@ export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
 export const ADULT_HIDDEN = 'Adult streams are hidden on this TV now';
 export const STREAM_ENDED = 'This stream has ended';
 /** See LiveApp.current. */
-export interface Current { stream: LiveStream | null; playable: LiveStream | null; adult: boolean; ended: boolean; at: number | null }
+export interface Current { stream: LiveStream | null; playable: LiveStream | null; adult: boolean; ended: boolean; at: number | null; id: string | null }
 export type ApproveResult = 'approved' | 'changed' | 'not-saved';
 /** Tell the viewer how "Allow posting" went; true if it was allowed. */
 export function sayHowApprovalWent(result: ApproveResult): boolean {
@@ -138,6 +138,8 @@ export class LiveApp {
   #refreshing: Promise<void> | null = null;
   /** The newest signed announcement for each address, from read to read (see updateLatest). */
   #latest = $state.raw(new Map<string, Event>());
+  /** Addresses playing now (see pin): kept whatever their age or the limit, so the player always sees their newest. */
+  #pinned = new Map<string, number>();
   /** What each kept announcement says, by event id: worked out (host proof checked) once, as it is kept. */
   #described = new Map<string, Described>();
   #toastId = 0;
@@ -218,7 +220,7 @@ export class LiveApp {
       // The newest announcement per address wins, whichever read brought it: an older copy can't
       // bring back a stream that has ended or was marked for adults since. Nothing is dropped
       // for not being sent (but it must still be live by the clock).
-      this.#keep(updateLatest(this.#latest, events, this.verify, { now: at, hideAdult: this.settings.hideAdult, describe: this.#describe }));
+      this.#keep(updateLatest(this.#latest, events, this.verify, { now: at, hideAdult: this.settings.hideAdult, describe: this.#describe, pinned: new Set(this.#pinned.keys()) }));
       this.#showLatest(at);
       if (complete) this.confirmed = true;
       this.partial = !complete;
@@ -489,7 +491,7 @@ export class LiveApp {
   /** The kept announcements ranked again with the current setting (see updateLatest), then shown. */
   #rerank(): void {
     const now = this.now();
-    this.#keep(updateLatest(this.#latest, [], this.verify, { now, hideAdult: this.settings.hideAdult, describe: this.#describe }));
+    this.#keep(updateLatest(this.#latest, [], this.verify, { now, hideAdult: this.settings.hideAdult, describe: this.#describe, pinned: new Set(this.#pinned.keys()) }));
     this.#showLatest(now);
   }
 
@@ -527,15 +529,15 @@ export class LiveApp {
    * An address as its newest kept announcement has it at `now` (the one source of truth for the
    * player): `stream`, if it is live, playable and fresh, whatever this TV's family setting;
    * `playable`, the same but whatever the clock; `adult`, its newest mark for adults, even on
-   * an announcement with no playable URL; `ended`, if it says so; `at`, when it was made.
+   * an announcement with no playable URL; `ended`, if it says so; `at` and `id`, which one it is.
    * Nothing kept (never, or no longer): all empty.
    * Cheap: the announcement was described (and its host proof checked) when it was kept.
    */
   current(key: string, now: number = this.now()): Current {
     const e = this.#latest.get(key);
-    if (!e) return { stream: null, playable: null, adult: false, ended: false, at: null };
+    if (!e) return { stream: null, playable: null, adult: false, ended: false, at: null, id: null };
     const d = this.#describe(e);
-    return { stream: liveAt(d, now, { hideAdult: false }), playable: d.stream, adult: d.adult, ended: d.ended, at: d.at };
+    return { stream: liveAt(d, now, { hideAdult: false }), playable: d.stream, adult: d.adult, ended: d.ended, at: d.at, id: d.id };
   }
 
   /**
@@ -546,6 +548,21 @@ export class LiveApp {
     const c = this.current(key, now);
     if (c.adult && this.settings.hideAdult) return ADULT_HIDDEN;
     return c.stream ? null : STREAM_ENDED;
+  }
+
+  /**
+   * Keep an address's newest announcement while it plays, whatever its age or the limit, so a
+   * newer one (an end, a mark for adults) always reaches the player. Returns the unpin.
+   */
+  pin(key: string): () => void {
+    this.#pinned.set(key, (this.#pinned.get(key) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const n = (this.#pinned.get(key) ?? 1) - 1;
+      if (n > 0) this.#pinned.set(key, n); else this.#pinned.delete(key);
+    };
   }
 
   /** Home's streams again, by the clock now (a tile that has aged out goes). */

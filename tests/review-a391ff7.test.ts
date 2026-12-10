@@ -28,7 +28,6 @@ import { resetApp, SAVE_FAILED, SIGN_IN_FAILED, type LiveApp } from '../src/lib/
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { SETTINGS_KEY } from '../src/lib/settings.ts';
-import { HOME_MARKER } from '../src/lib/nav/router.svelte.ts';
 import App from '../src/ui/App.svelte';
 import { CLOCK_MS } from '../src/ui/screens/Player.svelte';
 import { FRESH_S } from '../src/lib/live/streams.ts';
@@ -49,6 +48,7 @@ let store: Map<string, string>;
 let refuseWrites = false;
 
 let clockNow = NOW;
+let sofaCalls = 0;
 
 async function start({ hideAdult, account = null, chessAt = NOW - 60, events, verify = signedEvent }: { hideAdult?: boolean; account?: object | null; chessAt?: number; events?: Event[]; verify?: (e: Event) => boolean } = {}) {
   store = new Map();
@@ -67,9 +67,15 @@ async function start({ hideAdult, account = null, chessAt = NOW - 60, events, ve
     ]),
     storage, now: () => clockNow, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify,
   });
+  // Counted on this router (the window title is shared with earlier tests' routers and their timers).
+  sofaCalls = 0;
+  const ask = app.router.askSofaForHome.bind(app.router);
+  app.router.askSofaForHome = () => { sofaCalls++; ask(); };
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
 }
+/** Has this test's router asked Sofa for its home screen? */
+const sofaAsked = () => sofaCalls > 0;
 
 const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
 const click = (el: Element | null) => { expect(el, 'button').toBeTruthy(); (el as HTMLElement).click(); flushSync(); };
@@ -252,7 +258,7 @@ describe('review of c7f63ab: the player goes by the newest announcements', () =>
     expect(toasts()).toContain('Adult streams are hidden on this TV now');
     // History is back at Home's own entry: one Back from Home asks Sofa for its home screen.
     history.back();
-    await vi.waitFor(() => expect(document.title.startsWith(HOME_MARKER)).toBe(true));
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
   });
 });
 
@@ -366,7 +372,7 @@ describe('review of 1db9949: navigation while the player’s step Home is on its
   it('Back pressed in the gap: waits for the step, then one Back asks Sofa for its home screen', async () => {
     await leaveAdult();
     key('Escape');
-    await vi.waitFor(() => expect(document.title.startsWith(HOME_MARKER)).toBe(true));
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
     expect(screen().name).toBe('home');
   });
 
@@ -376,12 +382,11 @@ describe('review of 1db9949: navigation while the player’s step Home is on its
     await vi.waitFor(() => expect(screen().name).toBe('settings'));
     key('Escape');
     await vi.waitFor(() => expect(screen().name).toBe('home'));
-    expect(document.title.startsWith(HOME_MARKER)).toBe(false);
+    expect(sofaAsked()).toBe(false);
   });
 });
 
 describe('review of 7ba9498: history, read entry by entry', () => {
-  const sofaAsked = () => document.title.startsWith(HOME_MARKER);
   async function leaveAdult(account: object | null = null) {
     await start({ hideAdult: false, account });
     await openPlayer(`${late.pk}:x`);
@@ -436,15 +441,21 @@ describe('review of 7ba9498: a playing session and the cache', () => {
     await start();
     await openPlayer(`${goat.pk}:a`);
     clockNow = NOW + 26 * 3600; // past the 25 h the cache keeps it
-    expect(app.setHideAdult(false)).toBe(true); // ranks the cache again: Goat cam is dropped
+    expect(app.setHideAdult(false)).toBe(true); // ranks the cache again
     flushSync();
-    expect(app.current(`${goat.pk}:a`).at).toBeNull();
+    // Pinned while it plays: still kept, and still playing.
+    expect(app.current(`${goat.pk}:a`).at).not.toBeNull();
     expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
     expect(goatHls().every((h) => !h.destroyed)).toBe(true);
     expect(toasts()).toEqual([]);
+    // Left: unpinned, and the next ranking forgets it.
+    key('MediaStop');
+    expect(screen().name).toBe('home');
+    expect(app.setHideAdult(true)).toBe(true);
+    expect(app.current(`${goat.pk}:a`).at).toBeNull();
   });
 
-  it('plays on when 2,000 newer, more-watched announcements push it out of the cache', async () => {
+  it('plays on when 2,000 newer, more-watched announcements would push it out of the cache', async () => {
     const base = liveEvent(chess, { d: 'm', viewers: 100, at: NOW - 10, streaming: CHESS_URL });
     const crowd = Array.from({ length: 2000 }, (_, i) => ({ ...base, id: `c${i}`.padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `m${i}`] : t)) }));
     // Copies, not re-signed: this check takes any, to stay quick.
@@ -453,7 +464,7 @@ describe('review of 7ba9498: a playing session and the cache', () => {
     reader.events = [...reader.events, ...crowd];
     await app.refresh();
     flushSync();
-    expect(app.current(`${goat.pk}:a`).at).toBeNull();
+    expect(app.current(`${goat.pk}:a`).at).not.toBeNull(); // pinned: kept past the limit
     expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
     expect(goatHls().every((h) => !h.destroyed)).toBe(true);
   });
@@ -488,5 +499,145 @@ describe('review of 7ba9498: a playing session and the cache', () => {
     key('MediaPlay');
     expect(plays).toHaveBeenCalled();
     plays.mockRestore();
+  });
+});
+
+describe('review of 3a7095f: the sentinel router (screens in memory, two history entries)', () => {
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); flushSync(); };
+
+  it('Back pressed just before an ended update: Back leaves the player, the update finds nothing to leave, and Sofa is not asked', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    reader.hold = true;
+    const refreshed = app.refresh();
+    key('Escape');
+    expect(screen().name).toBe('home');
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', status: 'ended', at: NOW - 30 })];
+    reader.hold = false;
+    for (const h of reader.held) h.release();
+    await refreshed;
+    await settle();
+    expect(screen().name).toBe('home');
+    expect(sofaAsked()).toBe(false);
+    key('Escape');
+    expect(sofaAsked()).toBe(true);
+  });
+
+  it('Stop, then the browser’s own Back: Home, then Sofa, one press each', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    key('MediaStop');
+    expect(screen().name).toBe('home');
+    expect(sofaAsked()).toBe(false);
+    history.back();
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+    expect(screen().name).toBe('home');
+  });
+
+  it('two Stops together: Home once; Back and Settings still work after the next tune and automatic return', async () => {
+    await start({ hideAdult: false });
+    await openPlayer(`${goat.pk}:a`);
+    key('MediaStop');
+    key('MediaStop');
+    await settle();
+    expect(screen().name).toBe('home');
+    expect(sofaAsked()).toBe(false);
+    await openPlayer(`${late.pk}:x`);
+    hiddenElsewhere(); // the automatic return
+    expect(screen().name).toBe('home');
+    click($('settings'));
+    expect(screen().name).toBe('settings');
+    key('Escape');
+    expect(screen().name).toBe('home');
+    key('Escape');
+    expect(sofaAsked()).toBe(true);
+  });
+
+  it('two Backs from the browser at once (one popstate): one Back, and history stays two entries', async () => {
+    await start();
+    const length = history.length;
+    click($('settings'));
+    history.back();
+    history.back();
+    await settle();
+    expect(screen().name).toBe('home');
+    expect(history.length).toBe(length);
+  });
+
+  it('49 tune → automatic Home cycles: history never grows, and one Back still reaches Sofa', async () => {
+    await start({ hideAdult: false });
+    const length = history.length;
+    for (let i = 0; i < 49; i++) {
+      await openPlayer(`${late.pk}:x`);
+      hiddenElsewhere();
+      expect(screen().name).toBe('home');
+      store.set(SETTINGS_KEY, JSON.stringify({ hideAdult: false }));
+      window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_KEY }));
+      flushSync();
+    }
+    expect(history.length).toBe(length);
+    history.back();
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+  });
+
+  it('browser Backs one after another: the sentinel is put back each time, so Settings → Home → Sofa', async () => {
+    await start();
+    click($('settings'));
+    const onSentinel = () => Object.keys((history.state ?? {}) as object).includes('sofa-live:sentinel');
+    expect(onSentinel()).toBe(true);
+    history.back();
+    await vi.waitFor(() => expect(screen().name).toBe('home'));
+    expect(onSentinel()).toBe(true);
+    expect(sofaAsked()).toBe(false);
+    history.back();
+    await vi.waitFor(() => expect(sofaAsked()).toBe(true));
+    expect(onSentinel()).toBe(true);
+    history.back();
+    await vi.waitFor(() => expect(sofaCalls).toBe(2));
+    expect(onSentinel()).toBe(true);
+  });
+
+  it('forward does nothing: there is no entry ahead to reopen', async () => {
+    await start();
+    click($('settings'));
+    history.back();
+    await vi.waitFor(() => expect(screen().name).toBe('home'));
+    history.forward();
+    await settle();
+    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
+    expect(sofaAsked()).toBe(false);
+  });
+});
+
+describe('review of 3a7095f: the session follows the cache’s own order', () => {
+  it('a same-second announcement with a lower id marking it nsfw wins, as in the cache: with hiding on, the player leaves', async () => {
+    await start();
+    const original = reader.events.find((e) => e.pubkey === goat.pk)!;
+    let lower: Event | null = null;
+    for (let i = 0; !lower; i++) {
+      const e = liveEvent(goat, { d: 'a', title: `Goat cam ${i}`, viewers: 30, topics: ['nsfw'], streaming: GOAT_URL, at: original.created_at });
+      if (e.id < original.id) lower = e;
+    }
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, lower];
+    await app.refresh();
+    flushSync();
+    expect(app.current(`${goat.pk}:a`).id).toBe(lower.id);
+    expect(screen().name).toBe('home');
+    expect(toasts()).toContain('Adult streams are hidden on this TV now');
+    expect(FakeHls.made.every((h) => h.destroyed)).toBe(true);
+  });
+
+  it('a newer adult mark in the same refresh that would prune it: pinned, so the player sees it and leaves', async () => {
+    const base = liveEvent(chess, { d: 'm', viewers: 100, at: NOW - 10, streaming: CHESS_URL });
+    const crowd = Array.from({ length: 2000 }, (_, i) => ({ ...base, id: `c${i}`.padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `m${i}`] : t)) }));
+    await start({ verify: () => true });
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', title: 'Goat cam', topics: ['nsfw'], streaming: GOAT_URL, at: NOW - 30 }), ...crowd];
+    await app.refresh();
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(toasts()).toContain('Adult streams are hidden on this TV now');
+    expect(FakeHls.made.every((h) => h.destroyed)).toBe(true);
   });
 });

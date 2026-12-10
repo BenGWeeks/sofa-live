@@ -23,6 +23,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { ADULT_HIDDEN, app, STREAM_ENDED, type Current } from '../../lib/app.svelte.ts';
+  import { isNewer } from '../../lib/live/streams.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import { isChannel, isInfo, isOk, withModifier } from '../../lib/nav/keys.ts';
   import { displayName } from '../../lib/live/profiles.ts';
@@ -48,8 +49,9 @@
   /**
    * The session: the announcement this stream plays by. Tuned (from a tile, or Up and Down) only
    * if the newest kept announcement says it is live now (app.current, fresh by the clock); from
-   * then on it moves only to a newer signed announcement for the address. So the app forgetting
-   * it (too old to keep, past its limit, ranked again) changes nothing: it plays on.
+   * then on it moves only to a newer signed announcement for the address (newer as the app's
+   * cache decides it). Its address is pinned in that cache while it plays, so it is never
+   * forgotten (too old to keep, past the limit, ranked again) and its newest is always seen.
    */
   interface Session { key: string; c: Current; tuned: boolean }
   const tune = (key: string): Session => ({ key, c: app.current(key), tuned: app.whyNotTune(key) !== STREAM_ENDED });
@@ -59,8 +61,14 @@
     const newest = app.current(key);
     untrack(() => {
       if (session.key !== key) session = tune(key);
-      else if (newest.at !== null && session.c.at !== null && newest.at > session.c.at) session = { key, c: newest, tuned: true };
+      else if (newest.at !== null && newest.id !== null && session.c.at !== null && session.c.id !== null
+        && isNewer({ at: newest.at, id: newest.id }, { at: session.c.at, id: session.c.id })) session = { key, c: newest, tuned: true };
     });
+  });
+  // Pinned while tuned to it (unpinned on leaving, or on Up and Down to another).
+  const pinKey = $derived(session.tuned ? session.key : null);
+  $effect(() => {
+    if (pinKey) return app.pin(pinKey);
   });
   // Its details as its session has them (else, while leaving, as the row had them).
   const stream = $derived(session.c.playable ?? list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);

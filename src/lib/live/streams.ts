@@ -203,8 +203,9 @@ export interface Described {
   adult: boolean;
   /** Its status says it has ended. */
   ended: boolean;
-  /** When it was made (created_at): a newer one for the address replaces it. */
+  /** When it was made (created_at) and its id: which of two for an address is newer (see isNewer). */
   at: number;
+  id: string;
 }
 
 /**
@@ -214,7 +215,7 @@ export interface Described {
 export function describeLiveEvent(event: Event): Described {
   const adult = markedAdult(event);
   const status = (tagValue(event, 'status') ?? '').trim().toLowerCase();
-  const none = { stream: null, adult, ended: status === 'ended', at: event.created_at };
+  const none = { stream: null, adult, ended: status === 'ended', at: event.created_at, id: event.id };
   if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return none;
   const d = tagValue(event, 'd');
   if (d === undefined || d.length > MAX_D) return none;
@@ -263,7 +264,11 @@ export function parseLiveEvent(event: Event, now: number, options: CollectOption
 }
 
 /** Newer first; on a tie, the lower id (as NIP-01 says for replaceable events). */
-const newestFirst = (a: Event, b: Event): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const newestFirst = (a: Pick<Event, 'created_at' | 'id'>, b: Pick<Event, 'created_at' | 'id'>): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Is `a` newer than `b`, as the kept announcements decide it (created_at, then the lower id; NIP-01's rule for replaceable events)? */
+export const isNewer = (a: { at: number; id: string }, b: { at: number; id: string }): boolean =>
+  newestFirst({ created_at: a.at, id: a.id }, { created_at: b.at, id: b.id }) < 0;
 
 /** The address an announcement is for (`pubkey:d`), or null if it has no d tag. */
 export function addressKey(e: Event): string | null {
@@ -342,13 +347,15 @@ export const MAX_KNOWN = 2000;
  * may still send the older copy. Kept until too old to be live; announcements dated further in
  * the future than the clock allows never enter it, so they can't stand over a correct one.
  *
+ * `pinned` addresses (the one playing) are kept whatever their age, and first.
+ *
  * At most MAX_KNOWN addresses, and a whole address goes, never just its newest announcement:
  * past the limit, the streams Home shows now (with this TV's "Hide adult streams" setting) are
  * kept first, then the rest by their newest announcement, newest first. So a new announcement
  * (an "ended", say) for an address is never dropped for older ones, and the streams on screen
  * are never pushed out by a flood of hidden ones.
  */
-export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult, describe = describeLiveEvent }: { now: number; hideAdult: boolean; describe?: (e: Event) => Described }): Map<string, Event> {
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult, describe = describeLiveEvent, pinned = new Set() }: { now: number; hideAdult: boolean; describe?: (e: Event) => Described; pinned?: ReadonlySet<string> }): Map<string, Event> {
   const next = new Map<string, Event>(known);
   const inTime = events.filter((e) => typeof e.created_at === 'number' && e.created_at <= now + FUTURE_SLACK_S);
   for (const e of newestByAddress(inTime, verify)) {
@@ -357,11 +364,11 @@ export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[],
     next.set(key, kept && newestFirst(kept, e) < 0 ? kept : e);
   }
   const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
-  for (const [key, e] of next) if (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S) next.delete(key);
+  for (const [key, e] of next) if (!pinned.has(key) && (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S)) next.delete(key);
   if (next.size <= MAX_KNOWN) return next;
   const onHome = new Set(streamsOf(next.values(), now, { hideAdult }, describe).map((s) => s.key));
-  const ranked = [...next].map(([key, e]) => ({ key, e, onHome: onHome.has(key) }))
-    .sort((a, b) => Number(b.onHome) - Number(a.onHome) || newestFirst(a.e, b.e));
+  const ranked = [...next].map(([key, e]) => ({ key, e, onHome: onHome.has(key), pinned: pinned.has(key) }))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.onHome) - Number(a.onHome) || newestFirst(a.e, b.e));
   return new Map(ranked.slice(0, MAX_KNOWN).map(({ key, e }) => [key, e]));
 }
 

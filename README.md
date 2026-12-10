@@ -159,6 +159,13 @@ the chat is opened with the player's Chat button. (Info or F9 on a keyboard also
 Every key in the player shows the overlay for 4 seconds. A stream that fails shows a plain message
 with Retry (focused, so OK tries again) and Back to Home.
 
+Back is one step each press, however it arrives: the top dialog closes, else the top screen, and
+on Home Sofa is asked for its home screen. Screens and dialogs are kept in the app only; the
+browser's history holds just a guard entry and one entry above it, to catch the browser's own
+Back (Alt+Left, BrowserBack). So it never grows, and two Backs the browser delivers as one are
+one Back. A browser Back already on its way when the player leaves by itself (the stream ended,
+or was hidden) counts as a Back on Home: it can't be told from one pressed just after.
+
 ## Safety rules
 
 Everything from a relay or a stream host is untrusted.
