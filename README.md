@@ -11,7 +11,8 @@ clients show: NIP-53 live events (kind 30311), read from Nostr relays. It is wat
 only. Nothing is posted, zapped or reacted to from the TV.
 
 - **Home:** large tiles in rows.
-  - **Live now:** every live stream, the most-watched first.
+  - **Live now:** the live streams, at most 80 (the 80 most-watched): when you have signed in,
+    those from people you follow come first, then the rest, the most-watched first.
   - **Radio:** streams tagged music or radio (in any of their tags), and any stream found to
     carry sound only (until it shows pictures, or its playlist address changes).
   - **From people you follow:** only when you have signed in, and someone you follow is live:
@@ -21,7 +22,9 @@ only. Nothing is posted, zapped or reacted to from the TV.
 - **Player:** full screen, HLS (with [hls.js](https://github.com/video-dev/hls.js), because
   Electron's Chromium has no HLS of its own).
   - Live only: there is no seeking. Pausing and playing again goes back to live.
-  - Any key shows the title, host, viewers and a LIVE badge for 4 seconds.
+  - Any key shows the title, host, viewers and a LIVE badge for 4 seconds, except that Back and
+    Stop leave the player, and an error (or an open dialog) keeps them on screen until it is
+    dealt with.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
 - **Chat:** the player's Chat button shows the stream's live chat beside it, read-only in this
   version (see Posting and zaps).
@@ -177,8 +180,9 @@ Everything from a relay or a stream host is untrusted.
   whatever a playlist points at. Streams play through hls.js only: never the browser's own HLS,
   whose requests would not go through that loader.
 - **Relays:** `wss://` only, and only the ones the server's config names. If the config can't
-  be read, or isn't what the server sends, Sofa Live contacts no relay at all and says "Couldn't
-  load settings" with Retry. The built-in relays are used only when the server says so
+  be read, or its relay list isn't usable (missing, empty, more than 8, or any relay not
+  `wss://`), Sofa Live contacts no relay at all and says "Couldn't load settings" with Retry. A
+  usable relay list is used even without the config's `version` (that is only shown). The built-in relays are used only when the server says so
   (`NOSTR_RELAYS` not set at all). A `NOSTR_RELAYS` that is blank or has no usable relay stops
   the server from starting, rather than quietly reading from public relays instead, and so does
   a `.env` that is there but can't be read.
@@ -224,7 +228,9 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
    replaces an older `live`. That newest one is kept from read to read until it is too old to be
    live, even through reads that leave the address out (one relay finishing is enough to call a
    read complete), so a later read that brings only an older copy (a relay behind the others)
-   can't bring the stream back. One dated more than 5 minutes ahead is never kept, so it can't
+   can't bring the stream back while the newer one is kept. It goes once it is too old to be live
+   (and any older copy is too old by then too), or past the 2,000-address limit below, after
+   which an older copy could show again. One dated more than 5 minutes ahead is never kept, so it can't
    stand over correctly dated ones (a broadcaster's clock, corrected). At most 2,000 addresses
    are kept, each with its newest announcement (a whole address goes, never just its newest):
    past that, the streams on Home now (with this TV's Hide adult streams setting) stay first,
@@ -250,8 +256,8 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 **The host** is the `p` tag with the Host role (any case), because services such as zap.stream
 sign events with their own key, but only with NIP-53's proof (their signature over the stream's
 address): anyone can name anyone. Without the proof, the named person is never shown, nor
-counts as "someone you follow", and nobody is shown as the host: the tile and player say
-"Announced by" the event's author (who signed it) instead. Hosts' names and
+counts as "someone you follow", and nobody is shown as the host: its tile (in every row, Radio
+included) and the player say "Announced by" the event's author (who signed it) instead. Hosts' names and
 pictures come from their kind 0 profiles.
 
 **Topic tags** are shown in lower case, without zap.stream's category prefixes
