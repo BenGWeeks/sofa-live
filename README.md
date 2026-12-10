@@ -41,8 +41,8 @@ only. Nothing is posted, zapped or reacted to from the TV.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
 - **Chat:** the player's Chat button shows the stream's live chat beside it, read-only.
 - **Sign in (optional):** top right. Scan a `nostrconnect://` QR code with your phone's signer
-  app (Amber, for example). The TV asks only for your public key, to read your follow list, and
-  never holds a private key.
+  app (Amber, for example). The TV asks only for your public key, to read your follow list. Your
+  private key stays on the phone; the TV only makes a throwaway key for the pairing itself.
 
 ## Screenshots
 
@@ -120,7 +120,7 @@ Everything from a relay or a stream host is untrusted.
   - **Shown on Home:** at most 80 streams. Follow lists are capped at 10,000 keys.
 - **Plain text only:** titles, names and chat are shown as text, never HTML. Control and invisible
   (bidi) characters are removed, and everything is length-capped.
-- **https only, public hosts only:** a stream must be an `https://` HLS playlist (`.m3u8`), and
+- **https only, no local addresses:** a stream must be an `https://` HLS playlist (`.m3u8`), and
   pictures must be `https://`. Anything else is left out, including:
   - IP addresses and local names (`.local`, `.lan`, `localhost`…);
   - credentials in the URL;

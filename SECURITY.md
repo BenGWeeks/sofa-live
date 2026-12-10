@@ -79,7 +79,7 @@ the app's connection in your signer app), then tell us.
   optional and read-only: the phone's signer app tells the TV your public key (`get_public_key` is the
   only permission asked), and that public key, with when it was paired, is all that is kept, in this
   app's browser storage. Your private key never leaves the phone. For pairing, the TV makes a throwaway
-  key of its own, used only to sign the one `get_public_key` request; it is thrown away once the phone
+  key of its own, used only for pairing (to sign and encrypt the one `get_public_key` exchange); it is thrown away once the phone
   has answered, and the pairing relay pool is closed as a whole when pairing ends.
 - **Nothing posts:** posting chat, zaps and reactions are not built. The chat is read-only. If posting is
   ever added, it will need a new pairing with signing permissions, and the maintainer's approval first.

@@ -42,7 +42,7 @@ and screenshots, can be read by anyone and stays in the history.
 
 ## Development setup
 
-You need Node.js 24.15 or later and npm, the same as CI. (The server alone runs on Node 22.18 or later, but
+You need Node.js 24.x (24.15.0 or newer) and npm, the same as CI. (The server alone runs on Node 22.18 or later, but
 the test tools need a newer Node.)
 
 ```sh
