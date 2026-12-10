@@ -10,7 +10,7 @@ Sofa Live puts **Nostr live streams on the living-room TV**, driven entirely by 
 arrows, OK, Back and the media keys. It is a [KnowAll AI](https://knowall.ai) app, and one of the
 web apps that [Sofa Launcher](https://github.com/BenGWeeks/sofa-launcher) opens as tiles.
 
-**Nostr live streams (NIP-53)** | **Remote controlled** | **Live radio** | **Read-only live chat** | **Sign in with your phone (NIP-46)** | **Family-safe** | **Svelte 5 + hls.js**
+**Nostr live streams (NIP-53)** | **Remote controlled** | **Live radio** | **Read-only live chat** | **Sign in with your phone (NIP-46)** | **Hides streams marked adult** | **Svelte 5 + hls.js**
 
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Sofa%20web%20app-lightgrey.svg)
 ![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)

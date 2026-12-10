@@ -78,8 +78,9 @@ the app's connection in your signer app), then tell us.
 - **No keys on the TV:** Sofa Live needs no secrets, and none are in the repository. Signing in is
   optional and read-only: the phone's signer app tells the TV your public key (`get_public_key` is the
   only permission asked), and that public key, with when it was paired, is all that is kept, in this
-  app's browser storage. The TV never holds a private key and signs nothing. The pairing key is thrown
-  away once the phone has answered, and the pairing relay pool is closed as a whole when pairing ends.
+  app's browser storage. Your private key never leaves the phone. For pairing, the TV makes a throwaway
+  key of its own, used only to sign the one `get_public_key` request; it is thrown away once the phone
+  has answered, and the pairing relay pool is closed as a whole when pairing ends.
 - **Nothing posts:** posting chat, zaps and reactions are not built. The chat is read-only. If posting is
   ever added, it will need a new pairing with signing permissions, and the maintainer's approval first.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
@@ -93,8 +94,9 @@ the app's connection in your signer app), then tell us.
 - **Untrusted events, checked and budgeted:** every event's signature is checked before it is used. Reads
   are capped (events per relay, characters, time, size of one message), chat and profiles are capped, and
   everything shown is plain text with control and bidi characters removed.
-- **https only, public hosts only:** a stream must be an `https://` HLS playlist and pictures must be
-  `https://`; IP addresses, local names and credentials in URLs are refused. Every playlist, segment and
+- **https only, no local addresses in URLs:** a stream must be an `https://` HLS playlist and pictures must be
+  `https://`; URLs naming an IP address, a local name (such as `.local` or `localhost`) or carrying
+  credentials are refused. The check is on the URL as written: it does not resolve DNS or follow redirects. Every playlist, segment and
   key goes through an hls.js loader that refuses anything else, and the browser's own HLS is never used.
 - **Content Security Policy:** scripts only from the app itself, pictures `https:`, connections `https:`
   and `wss:` only; the page can't be framed, and plugins are blocked.
