@@ -9,12 +9,22 @@
  * putting "[sofa:home]" at the start of the window title for a moment (Sofa reads the title just
  * after sending Back), and re-arm the guard.
  */
-import type { Row } from '../live/streams.ts';
+import type { LiveStream, Row } from '../live/streams.ts';
 
+/**
+ * A dialog with `pairing` acts for the signed-in account it was opened for (app.pairing: an id,
+ * never anything secret). If the account changes while it is open (signed out, or in as someone
+ * else), it is closed, and it acts for nobody else.
+ */
 export type Dialog =
   | { kind: 'pair' }
   | { kind: 'account' }
-  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void };
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; pairing?: string | null }
+  | { kind: 'keyboard'; title: string; value?: string; submitLabel?: string; hint?: string; onSubmit: (value: string) => void; pairing?: string | null }
+  /** The exact chat message, before it is posted (CHAT_POSTING). */
+  | { kind: 'post'; address: string; text: string; pairing: string | null }
+  /** Zap a stream's host (ZAPS). */
+  | { kind: 'zap'; stream: LiveStream; pairing?: string | null };
 
 interface OpenDialog {
   dialog: Dialog;
@@ -77,6 +87,12 @@ export class Router {
   }
 
   /** Close the top dialog (as Back would); `after` runs once it has gone and the focus is back. */
+  /** Close the dialog at `index` and every one above it. */
+  closeDialogsFrom(index: number): void {
+    const n = this.dialogs.length - index;
+    if (n > 0) history.go(-n);
+  }
+
   closeDialog(after?: () => void): void {
     if (!this.dialogs.length) { after?.(); return; }
     this.#afterClose = after ?? null;

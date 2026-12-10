@@ -8,6 +8,7 @@ import { ConfigError, parseConfig } from '../src/lib/api.ts';
 import { FRESH_S } from '../src/lib/live/streams.ts';
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
+import { loadSettings, saveSettings, SETTINGS_KEY } from '../src/lib/settings.ts';
 import { fakeFactory, FakeHls } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 
@@ -212,5 +213,35 @@ describe('sound only', () => {
     expect(a.audioOnly.has(key)).toBe(false);
     expect(a.rows.map((r) => r.id)).toEqual(['live']);
     a.player.detach();
+  });
+});
+
+describe('Settings → Hide adult streams', () => {
+  it('on unless switched off here: a missing, unreadable or odd value means on', () => {
+    const m = new Map<string, string>();
+    const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    expect(loadSettings(s)).toEqual({ hideAdult: true });
+    for (const raw of ['{bad', 'null', '{"hideAdult":"no"}', '{"hideAdult":0}']) { m.set(SETTINGS_KEY, raw); expect(loadSettings(s).hideAdult, raw).toBe(true); }
+    saveSettings(s, { hideAdult: false });
+    expect(loadSettings(s)).toEqual({ hideAdult: false });
+  });
+
+  it('streams marked for adults are left out; switched off, they show, marked adult (the tile says 18+)', async () => {
+    const reader = new FakeReader([
+      liveEvent(host1, { d: 'a', viewers: 9, streaming: 'https://tv.example.org/a.m3u8' }),
+      liveEvent(host2, { d: 'b', viewers: 5, topics: Array.from({ length: 30 }, (_, i) => `t${i}`).concat('nsfw'), streaming: 'https://tv.example.org/b.m3u8' }),
+    ]);
+    const a = make(reader);
+    await a.start();
+    expect(a.settings.hideAdult).toBe(true);
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
+    expect(a.rowStreams('live').map((s) => s.pubkey)).toEqual([host1.pk]);
+    a.setHideAdult(false);
+    const shown = a.rows.find((r) => r.id === 'live')!.streams;
+    expect(shown.map((s) => [s.pubkey, s.adult])).toEqual([[host1.pk, false], [host2.pk, true]]);
+    // Kept on this TV: a new start remembers it.
+    expect(JSON.parse(a.storage.getItem(SETTINGS_KEY)!)).toEqual({ hideAdult: false });
+    a.setHideAdult(true);
+    expect(a.rows.flatMap((r) => r.streams).map((s) => s.pubkey)).toEqual([host1.pk]);
   });
 });

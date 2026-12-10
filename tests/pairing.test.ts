@@ -68,14 +68,14 @@ describe('pairing with the phone', () => {
     await vi.waitFor(() => expect(listening()).toHaveLength(3));
     expect(FakeSocket.all.map((s) => s.url).sort()).toEqual(RELAYS.slice(0, 3).map((r) => `${r}/`).sort());
     p.cancel();
-    await expect(p.pubkey).rejects.toBeInstanceOf(PairingCancelled);
+    await expect(p.paired).rejects.toBeInstanceOf(PairingCancelled);
   });
 
   it('Cancel closes every subscription and every connection, and settles at once', async () => {
     const p = startPairing({ relays: RELAYS, appName: 'Sofa Live', WS });
     await vi.waitFor(() => expect(listening()).toHaveLength(3));
     p.cancel();
-    await expect(p.pubkey).rejects.toBeInstanceOf(PairingCancelled);
+    await expect(p.paired).rejects.toBeInstanceOf(PairingCancelled);
     expect(listening()).toEqual([]);
     expect(FakeSocket.all.every((s) => s.readyState === 3)).toBe(true);
   });
@@ -83,7 +83,7 @@ describe('pairing with the phone', () => {
   it('the time limit closes everything too', async () => {
     const p = startPairing({ relays: RELAYS, appName: 'Sofa Live', WS, timeoutMs: 80 });
     await vi.waitFor(() => expect(listening()).toHaveLength(3));
-    await expect(p.pubkey).rejects.toThrow(/timed out/);
+    await expect(p.paired).rejects.toThrow(/timed out/);
     expect(FakeSocket.all.every((s) => s.readyState === 3)).toBe(true);
   });
 
@@ -92,7 +92,7 @@ describe('pairing with the phone', () => {
       const p = startPairing({ relays: RELAYS, appName: 'Sofa Live', WS });
       await vi.waitFor(() => expect(listening()).toHaveLength(3));
       flood(listening()[0]!);
-      await expect(p.pubkey).rejects.toBeInstanceOf(PairingOverBudget);
+      await expect(p.paired).rejects.toBeInstanceOf(PairingOverBudget);
       expect(FakeSocket.all.every((s) => s.readyState === 3)).toBe(true);
       FakeSocket.all = [];
     }
@@ -122,8 +122,12 @@ describe('pairing with the phone', () => {
     await vi.waitFor(() => expect(listening()).toHaveLength(3));
     // The phone scans the code: it says so with the secret.
     reply(listening()[0]!, listening()[0]!.openSubs[0]!, { id: 'connect', result: secret });
-    await expect(p.pubkey).resolves.toBe(user);
-    expect(phonePk).toMatch(/^[0-9a-f]{64}$/);
+    const paired = await p.paired;
+    expect(paired.pubkey).toBe(user);
+    // Kept: the throwaway client key, the phone's key and our relays; never the one-time secret.
+    expect(paired.session.bunker).toEqual({ pubkey: phonePk, relays: RELAYS.slice(0, 3) });
+    expect(paired.session.clientSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(paired)).not.toContain(secret);
     expect([...requests.values()]).toEqual(['get_public_key']);
     expect(listening()).toEqual([]);
     expect(FakeSocket.all.every((s) => s.readyState === 3)).toBe(true);

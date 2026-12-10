@@ -1,7 +1,10 @@
 <script lang="ts">
-  /** Settings: the relays (read-only here; set in .env), the account, and About. */
+  /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
+
+  const POSTS = CHAT_POSTING || ZAPS;
 
   const pubkey = $derived(app.account?.pubkey ?? '');
   const name = $derived(pubkey ? displayName(pubkey, app.profiles.get(pubkey)) : '');
@@ -11,6 +14,26 @@
       kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
       body: 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.',
       onConfirm: () => { app.signOut(); app.toast('Signed out'); },
+      pairing: app.pairing,
+    });
+  }
+
+  function toggleAdult() {
+    if (!app.settings.hideAdult) { app.setHideAdult(true); app.toast('Adult streams hidden'); return; }
+    app.router.openDialog({
+      kind: 'confirm', title: 'Show adult streams?', confirmLabel: 'Show them',
+      body: 'Streams their makers marked for adults (a content warning, an nsfw tag, or 🔞) will be listed, with an 18+ tag. Anyone using this TV will see them.',
+      onConfirm: () => { app.setHideAdult(false); app.toast('Adult streams shown, tagged 18+'); },
+    });
+  }
+
+  function allowPosting() {
+    if (!POSTS) return;
+    const pairing = app.pairing;
+    app.router.openDialog({
+      kind: 'confirm', title: 'Allow posting to Nostr?', confirmLabel: 'Allow posting', pairing,
+      body: 'Posts on Nostr are public and permanent: they can’t really be deleted. Sofa Live only posts when you choose to (a chat message, or a zap), shows you exactly what it will post first, and your signer app on your phone approves each one.',
+      onConfirm: () => { app.approve(pairing); app.toast('Posting allowed', 'ok'); },
     });
   }
 </script>
@@ -19,13 +42,27 @@
   <h1>Settings</h1>
 
   <div class="group">
+    <h2>Family</h2>
+    <div class="item">
+      <div>
+        <h3>Hide adult streams</h3>
+        <p class="muted small">Leaves out streams their makers marked for adults. When it’s off, they show with an 18+ tag.</p>
+      </div>
+      <div class="row">
+        <button class="btn toggle" class:on={app.settings.hideAdult} role="switch" aria-checked={app.settings.hideAdult} data-focusable data-key="hide-adult" onclick={toggleAdult}>{app.settings.hideAdult ? 'On' : 'Off'}</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="group">
     <h2>Nostr</h2>
     <div class="item">
       <div>
         <h3>{pubkey ? `Signed in as ${name}` : 'Not signed in'}</h3>
-        <p class="muted small">{pubkey ? 'Read-only: your follow list puts streams from people you follow first. Sofa Live never posts.' : 'Sign in with your phone’s signer app to see streams from people you follow first. Optional.'}</p>
+        <p class="muted small">{pubkey ? (POSTS ? 'Your follow list puts streams from people you follow first. Sofa Live posts only when you choose to, and your phone approves each post.' : 'Read-only: your follow list puts streams from people you follow first. Sofa Live never posts.') : 'Sign in with your phone’s signer app to see streams from people you follow first. Optional.'}</p>
       </div>
       <div class="row">
+        {#if POSTS && pubkey && app.account?.session && !app.approved}<button class="btn" data-focusable data-key="allow-posting" onclick={allowPosting}>Allow posting</button>{/if}
         {#if pubkey}<button class="btn danger" data-focusable data-autofocus data-key="sign-out" onclick={signOut}>Sign out</button>
         {:else}<button class="btn" data-focusable data-autofocus data-key="sign-in" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in</button>{/if}
       </div>
@@ -66,6 +103,8 @@
   .item h3 { font-size: 1.9rem; margin-bottom: 0.3rem; }
   .item > div:first-child { min-width: 0; flex: 1; }
   .relays { margin-top: 0.6rem; }
+  .toggle { min-width: 9rem; justify-content: center; }
+  .toggle.on:not(:focus) { background: var(--surface-3); box-shadow: inset 0 0 0 0.2rem var(--fg); }
   .sep { margin: 0 0.8rem; }
   code { font-size: var(--text-min); color: var(--fg); }
   .about { padding: 2rem 2.4rem; }

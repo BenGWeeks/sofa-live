@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * Sign in: a nostrconnect:// QR code for the phone's signer app. The TV asks only for the
-   * person's public key, never holds their private key, and hangs up once it has the key.
+   * Sign in: a nostrconnect:// QR code for the phone's signer app. The TV gets the person's
+   * public key and keeps the session (never their private key), and hangs up once it has them.
    */
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
@@ -19,9 +20,9 @@
     // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
     if (!app.relays.length) { pairing = null; failed = true; return; }
     const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
-    mine.pubkey.then((pubkey) => {
+    mine.paired.then((paired) => {
       if (gone || pairing !== mine) return;
-      app.signIn(pubkey);
+      app.signIn(paired);
       app.toast('Signed in', 'ok');
       app.router.closeDialog();
     }, () => {
@@ -46,7 +47,7 @@
       {:else}
         <p>Scan this with your signer app (Amber, for example), then approve on your phone.</p>
       {/if}
-      <p class="muted small">Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.</p>
+      <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}

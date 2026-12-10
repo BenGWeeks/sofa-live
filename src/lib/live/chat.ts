@@ -1,6 +1,7 @@
 /**
- * Live chat, read-only: NIP-53 live chat messages (kind 1311) whose `a` tag points at the stream
- * (`30311:<pubkey>:<d>`). Nothing is posted: no messages, zaps or reactions.
+ * Live chat: NIP-53 live chat messages (kind 1311) whose `a` tag points at the stream
+ * (`30311:<pubkey>:<d>`). Posting one (CHAT_POSTING, locked off by default) makes exactly the
+ * message the preview showed: chatTemplate, signed on the phone.
  *
  * Every message is untrusted: it must point at this stream, not be from the future, and be
  * signed. Its text is cut down to short plain text (it is only ever shown as text, never as
@@ -22,9 +23,29 @@ const FUTURE_SLACK_S = 5 * 60;
 
 export interface ChatMessage {
   id: string;
+  /** Who wrote it (for a zap: who sent it). */
   pubkey: string;
   at: number;
   text: string;
+  /** A zap (ZAPS): how many sats; the text is its comment. */
+  zapSats?: number;
+}
+
+/**
+ * What a typed message becomes: one plain line, no control or invisible (bidi) characters, at
+ * most MAX_CHAT_TEXT characters. '' if nothing is left. Cleaning it again changes nothing.
+ */
+export const cleanPost = (raw: string): string =>
+  [...raw.replace(/[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, MAX_CHAT_TEXT).join('').trim();
+
+/**
+ * The chat message to sign: kind 1311 pointing at the stream (its `a` tag, as NIP-53 says).
+ * `text` must already be what the preview showed (cleanPost's result), or it is refused.
+ */
+export function chatTemplate(address: string, text: string, now: number): { kind: number; created_at: number; tags: string[][]; content: string } {
+  if (!/^30311:[0-9a-f]{64}:/.test(address)) throw new Error('Not a stream address');
+  if (!text || cleanPost(text) !== text) throw new Error('That message can’t be posted as it is');
+  return { kind: CHAT_KIND, created_at: now, tags: [['a', address, '', 'root']], content: text };
 }
 
 export const chatFilters = (address: string, limit = CHAT_BACKLOG): Filter[] => [{ kinds: [CHAT_KIND], '#a': [address], limit }];

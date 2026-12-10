@@ -7,7 +7,8 @@
  * "Couldn't load settings" and offers Retry. Built-in relays are never used instead (the owner may
  * have chosen private ones, and the signed-in key would be asked about on the wrong relays).
  */
-import type { Event } from 'nostr-tools/pure';
+import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
+import { CHAT_POSTING } from '../../shared/features.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
@@ -15,7 +16,9 @@ import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, collectLiveStreams, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, MAX_STREAMS, stillFresh, byViewers, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { loadAccount, saveAccount, type Account } from './nostr/account.ts';
+import { loadAccount, publishToRelays, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { chatTemplate } from './live/chat.ts';
+import { loadSettings, saveSettings, type Settings } from './settings.ts';
 import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
 import { LivePlayer, realHls, type HlsFactory } from './player/live-player.svelte.ts';
 
@@ -45,7 +48,15 @@ export interface AppDeps {
   config?: () => Promise<ServerConfig>;
   hls?: HlsFactory;
   verify?: (e: Event) => boolean;
+  /** Signing on the phone, and sending to relays (tests give fakes). */
+  phone?: PhoneSigner;
+  publish?: Publisher;
 }
+
+/** The pairing changed (signed out, or in as someone else) while something was under way for it. */
+export class PairingChanged extends Error {}
+/** Posting hasn't been allowed (Settings, or the first post, asks). */
+export class NotAllowed extends Error {}
 
 export class LiveApp {
   router = new Router();
@@ -67,11 +78,15 @@ export class LiveApp {
   /** Streams found to carry sound only: key → the playlist address it was found on. */
   audioOnly = new SvelteMap<string, string>();
   account = $state<Account | null>(null);
+  /** The TV's own settings (Hide adult streams). */
+  settings = $state<Settings>({ hideAdult: true });
+  /** The streams shown: without those marked for adults, unless Settings says otherwise. */
+  visible = $derived<LiveStream[]>(this.settings.hideAdult ? this.streams.filter((s) => !s.adult) : this.streams);
   /** Who the signed-in person follows; null until read (or signed out). */
   follows = $state<Set<string> | null>(null);
   toasts = $state<Toast[]>([]);
   player: LivePlayer;
-  rows = $derived<Row[]>(buildRows(this.streams, { follows: this.account ? this.follows : null, audioOnly: this.audioOnly }));
+  rows = $derived<Row[]>(buildRows(this.visible, { follows: this.account ? this.follows : null, audioOnly: this.audioOnly }));
 
   reader: RelayReader;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -85,13 +100,20 @@ export class LiveApp {
   #running = 0;
   #refreshing: Promise<void> | null = null;
   #toastId = 0;
+  #phone: PhoneSigner;
+  #publish: Publisher;
+  /** Signatures being asked of the phone: stopped at once on sign out. */
+  #signing = new Set<AbortController>();
 
   constructor(deps: AppDeps = {}) {
+    this.#phone = deps.phone ?? signOnPhone;
+    this.#publish = deps.publish ?? publishToRelays;
     this.reader = deps.reader ?? new SocketReader();
     this.storage = deps.storage ?? globalThis.localStorage;
     this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
     this.verify = deps.verify ?? signedEvent;
     this.#config = deps.config ?? fetchConfig;
+    this.settings = loadSettings(this.storage);
     this.player = new LivePlayer(deps.hls ?? realHls, (url, soundOnly) => {
       // Both ways: a stream that turns out to have pictures leaves Radio again.
       for (const s of this.streams.filter((x) => x.streamUrl === url)) {
@@ -152,7 +174,8 @@ export class LiveApp {
       const since = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
       const { events, complete } = await this.reader.query(this.relays, [{ kinds: [LIVE_KIND], since, limit: LIVE_LIMIT }]);
       const at = this.now();
-      const found = collectLiveStreams(events, at, this.verify);
+      // Adult streams are kept (marked) so the setting takes effect at once; they are shown only if it is off.
+      const found = collectLiveStreams(events, at, this.verify, { hideAdult: false });
       if (complete) {
         this.streams = found;
         this.confirmed = true;
@@ -164,7 +187,7 @@ export class LiveApp {
       this.partial = !complete;
       this.error = '';
       this.#forgetChangedSound();
-      void this.wantProfiles(this.streams.map((s) => s.host));
+      void this.wantProfiles(this.visible.map((s) => s.host));
     } catch {
       // Keep what is already shown, but only what is still live by the clock.
       const at = this.now();
@@ -254,17 +277,88 @@ export class LiveApp {
     } catch { /* no follows row this time */ }
   }
 
-  signIn(pubkey: string): void {
-    this.account = { pubkey, pairedAt: this.now() };
+  /**
+   * Which pairing this is: the same while it is unchanged, null when signed out. A dialog that
+   * acts for the account (Allow posting, a post, a zap) is bound to it, and closes if it changes.
+   */
+  get pairing(): string | null {
+    return this.account ? `${this.account.pubkey}:${this.account.pairedAt}` : null;
+  }
+
+  /** Is this still the pairing a dialog was opened for? */
+  stillSignedIn(pairing: string | null | undefined): boolean {
+    return !!pairing && pairing === this.pairing;
+  }
+
+  /** Posting allowed for this pairing ("Allow posting", said once on the TV). */
+  get approved(): boolean {
+    return !!this.account?.session && this.account.approvedAt !== null;
+  }
+
+  signIn({ pubkey, session }: Paired): void {
+    this.#stopSigning();
+    this.account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
     saveAccount(this.storage, this.account);
     this.follows = null;
     void this.loadAccountData();
   }
 
+  /** Sign out: the session, the approval and the key are forgotten, and anything waiting on the phone is stopped. */
   signOut(): void {
+    this.#stopSigning();
     this.account = null;
     this.follows = null;
     saveAccount(this.storage, null);
+  }
+
+  /** "Allow posting": for this pairing only (a new pairing asks again). */
+  approve(pairing: string | null): void {
+    if (!this.account?.session || !this.stillSignedIn(pairing)) return;
+    this.account = { ...this.account, approvedAt: this.now() };
+    saveAccount(this.storage, this.account);
+  }
+
+  #stopSigning(): void {
+    for (const c of this.#signing) c.abort(new PairingChanged('Signed out'));
+    this.#signing.clear();
+  }
+
+  /**
+   * Ask the phone to sign, for the pairing a dialog was opened with. Refused if posting isn't
+   * allowed, or if the pairing has changed (before or while the phone was asked).
+   */
+  async sign(template: EventTemplate, pairing: string | null, signal?: AbortSignal): Promise<VerifiedEvent> {
+    const account = this.account;
+    if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
+    if (!this.approved) throw new NotAllowed('Posting isn’t allowed yet');
+    const mine = new AbortController();
+    const stop = () => mine.abort(signal?.reason);
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+    this.#signing.add(mine);
+    try {
+      const event = await this.#phone(account, template, { relays: this.relays, signal: mine.signal });
+      if (!this.stillSignedIn(pairing) || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
+      return event;
+    } finally {
+      this.#signing.delete(mine);
+      signal?.removeEventListener('abort', stop);
+    }
+  }
+
+  /** Post `text` to a stream's chat (CHAT_POSTING only): exactly what the preview showed, signed on the phone. */
+  async postChat(address: string, text: string, pairing: string | null, signal?: AbortSignal): Promise<PublishResult> {
+    if (!CHAT_POSTING) throw new NotAllowed('Posting to chat is not in this version');
+    const template = chatTemplate(address, text, this.now());
+    const event = await this.sign(template, pairing, signal);
+    if (signal?.aborted || !this.stillSignedIn(pairing)) throw new PairingChanged('Cancelled');
+    return this.#publish(event, this.relays);
+  }
+
+  /** Settings → Hide adult streams. */
+  setHideAdult(hide: boolean): void {
+    this.settings = { ...this.settings, hideAdult: hide };
+    saveSettings(this.storage, this.settings);
+    if (!hide) void this.wantProfiles(this.visible.map((s) => s.host));
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -275,7 +369,7 @@ export class LiveApp {
 
   /** The streams of a Home row (the player goes along it). */
   rowStreams(id: Row['id']): LiveStream[] {
-    return this.rows.find((r) => r.id === id)?.streams ?? this.streams;
+    return this.rows.find((r) => r.id === id)?.streams ?? this.visible;
   }
 }
 

@@ -4,6 +4,7 @@
  */
 const PATTERNS: RegExp[] = [
   /bunker:\/\/[^\s"'<>]*/gi,
+  /\blnbc[0-9a-z]{20,}/gi,
   /nostrconnect:\/\/[^\s"'<>]*/gi,
   /\bnsec1[02-9ac-hj-np-z]{20,}/gi,
   /\b[0-9a-f]{64}\b/gi,

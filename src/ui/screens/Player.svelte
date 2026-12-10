@@ -19,6 +19,7 @@
    * Info or F9 key press, from a keyboard, still toggles it).
    */
   import { onMount, tick, untrack } from 'svelte';
+  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import { isChannel, isInfo, isOk, withModifier } from '../../lib/nav/keys.ts';
@@ -27,6 +28,7 @@
   import Artwork from '../parts/Artwork.svelte';
   import Avatar from '../parts/Avatar.svelte';
   import ChatPanel from '../parts/ChatPanel.svelte';
+  import SocialButtons from '../parts/SocialButtons.svelte';
   import Equaliser from '../parts/Equaliser.svelte';
   import Icon from '../parts/Icon.svelte';
 
@@ -35,7 +37,7 @@
   const player = app.player;
   // The row as it was when the player opened: Up and Down go along it, even if Home changes.
   const list: LiveStream[] = untrack(() => [...app.rowStreams(row)]);
-  const stream = $derived(list.find((s) => s.key === streamKey) ?? app.streams.find((s) => s.key === streamKey) ?? null);
+  const stream = $derived(list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
   const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
   const host = $derived(stream ? displayName(stream.host, profile) : '');
   const radio = $derived(player.audioOnly !== false);
@@ -178,12 +180,13 @@
           <Icon name={player.state === 'paused' ? 'play' : 'pause'} />{player.state === 'paused' ? 'Play' : 'Pause'}
         </button>
         <button class="btn" data-focusable data-key="chat" aria-pressed={chat} onclick={() => (chat = !chat)}><Icon name="chat" />{chat ? 'Hide chat' : 'Chat'}</button>
+        {#if (CHAT_POSTING || ZAPS) && stream}<SocialButtons {stream} chatOpen={chat} />{/if}
       </div>
       {#if list.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
     </div>
   </div>
 
-  {#if chat && stream}<ChatPanel address={stream.address} />{/if}
+  {#if chat && stream}<ChatPanel address={stream.address} host={stream.host} />{/if}
 </div>
 
 <style>

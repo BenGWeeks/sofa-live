@@ -34,7 +34,7 @@ describe('profiles (kind 0)', () => {
 
   it('with no name, a short npub', () => {
     expect(displayName(alice.pk, null)).toMatch(/^npub1.{5}….{4}$/);
-    expect(displayName(alice.pk, { name: 'Alice', picture: '', at: 0 })).toBe('Alice');
+    expect(displayName(alice.pk, { name: 'Alice', picture: '', lud16: '', at: 0 })).toBe('Alice');
   });
 });
 

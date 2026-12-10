@@ -14,6 +14,8 @@
  *  4. A `streaming` URL that is https, on a public host, and an HLS playlist (.m3u8).
  *  5. Not marked for adults (a content-warning tag, an nsfw tag, or 🔞 in the title): this is a
  *     family TV. Every tag counts (as many as an event may carry), not only the few shown.
+ *     Settings → "Hide adult streams" (on unless switched off) is what decides; when it is off,
+ *     such a stream is kept, with `adult` set, and shown with an "18+" tag.
  * One address is one stream: two addresses that give the same playlist are both shown (which
  * arrived first must not decide who the host is, or whose chat it is).
  * What is shown is cut down to plain short text; a picture only from a public https address.
@@ -73,6 +75,13 @@ export interface LiveStream {
   starts: number | null;
   /** The event's created_at: when it was last updated. */
   updatedAt: number;
+  /** Marked for adults (markedAdult): left out unless "Hide adult streams" is off, then tagged 18+. */
+  adult: boolean;
+}
+
+export interface CollectOptions {
+  /** Leave out streams marked for adults (the default: Settings → Hide adult streams). */
+  hideAdult?: boolean;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -187,7 +196,7 @@ export function isFresh(updatedAt: number, starts: number | null, now: number): 
  * One announcement as a stream to show, or null if it is not one (see the rules above; the
  * signature and the dedupe are collectLiveStreams').
  */
-export function parseLiveEvent(event: Event, now: number): LiveStream | null {
+export function parseLiveEvent(event: Event, now: number, { hideAdult = true }: CollectOptions = {}): LiveStream | null {
   if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return null;
   const d = tagValue(event, 'd');
   if (d === undefined || d.length > MAX_D) return null;
@@ -196,7 +205,8 @@ export function parseLiveEvent(event: Event, now: number): LiveStream | null {
   if (!isFresh(event.created_at, starts, now)) return null;
   const streamUrl = streamUrlOf(event.tags);
   if (!streamUrl) return null;
-  if (markedAdult(event)) return null;
+  const adult = markedAdult(event);
+  if (adult && hideAdult) return null;
   const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
   const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
   return {
@@ -214,6 +224,7 @@ export function parseLiveEvent(event: Event, now: number): LiveStream | null {
     radioTagged: radioTagged(event),
     starts,
     updatedAt: event.created_at,
+    adult,
   };
 }
 
@@ -256,10 +267,10 @@ export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ??
  * What the relays sent, as the streams to show: one per address, signed, live, fresh, playable.
  * Two addresses with the same playlist are two streams (each with its own host and chat).
  */
-export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean): LiveStream[] {
+export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean, options: CollectOptions = {}): LiveStream[] {
   const streams: LiveStream[] = [];
   for (const e of newestByAddress(events, verify)) {
-    const s = parseLiveEvent(e, now);
+    const s = parseLiveEvent(e, now, options);
     if (s) streams.push(s);
   }
   return streams.sort(byViewers).slice(0, MAX_STREAMS);
