@@ -1,10 +1,26 @@
-# Sofa Live
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="Sofa Live" src="assets/logo.svg" width="100%">
+  </picture>
+</p>
 
-<img src="assets/brand/logo-512.png" alt="" width="96" align="right">
+Sofa Live puts **Nostr live streams on the living-room TV**, driven entirely by a TV remote:
+arrows, OK, Back and the media keys. It is a [KnowAll AI](https://knowall.ai) app, and one of the
+web apps that [Sofa Launcher](https://github.com/BenGWeeks/sofa-launcher) opens as tiles.
 
-A [KnowAll AI](https://knowall.ai) app. Nostr live streams on the living-room TV, driven by a TV
-remote: arrows, OK, Back and the media keys. It is one of the web apps that
-[Sofa](https://github.com/BenGWeeks/sofa-launcher) opens as tiles.
+**Nostr live streams (NIP-53)** | **Remote controlled** | **Live radio** | **Read-only live chat** | **Sign in with your phone (NIP-46)** | **Hides streams marked adult** | **Svelte 5 + hls.js**
+
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Sofa%20web%20app-lightgrey.svg)
+![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
+![TypeScript](https://img.shields.io/badge/typescript-strict-3178c6.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Nostr](https://img.shields.io/badge/nostr-NIP--53%20live-8e30eb.svg)
+
+![Sofa Live home screen: live streams from public Nostr relays](docs/screenshots/home.jpg)
+
+## Features
 
 Sofa Live plays the same live streams that [zap.stream](https://zap.stream) and other Nostr live
 clients show: NIP-53 live events (kind 30311), read from Nostr relays. It is watch-and-listen
@@ -116,6 +132,21 @@ used.
   exactly the zap request inside. That key is known only once Zap has been pressed for the host
   (the chat never asks the host's address itself), so zaps show in chat from then on.
 
+## Screenshots
+
+Taken from the real app on a fresh profile (not signed in), with live streams from public relays
+at the time.
+
+| Radio row | Playing a stream |
+|---|---|
+| ![The Radio row: streams tagged music or radio, and sound-only streams](docs/screenshots/radio.jpg) | ![A stream playing full screen](docs/screenshots/player.jpg) |
+| Streams tagged music or radio, and any stream found to carry sound only. | A stream playing full screen through hls.js. |
+
+| Stream info | Sign in |
+|---|---|
+| ![The player's overlay: LIVE, title, host, viewers, Pause and Chat](docs/screenshots/player-info.jpg) | ![Sign in with Nostr: a nostrconnect QR code for a phone signer](docs/screenshots/sign-in.png) |
+| The player overlay shows the title, host, viewer count and a LIVE badge. | Scan the `nostrconnect://` code with a phone signer; the TV only ever gets your public key. |
+
 ## Run it
 
 Needs Node 22.18 or later (the server runs its TypeScript directly).
@@ -139,6 +170,8 @@ Settings live in `.env` (copy `.env.example`). Sofa Live needs no keys or secret
 
 On the TV PC, `deploy/sofa-live.service` is a systemd user unit for the server. In Sofa, add a
 web app tile for `http://127.0.0.1:5178` with the picture `tile/sofa-live.jpg` (1280×800).
+
+<img src="tile/sofa-live.jpg" alt="Sofa Live's launcher tile: a lime sofa with a TV showing LIVE" width="320">
 
 ## Remote keys
 
@@ -183,7 +216,7 @@ Everything from a relay or a stream host is untrusted.
   - **Shown on Home:** at most 80 streams. Follow lists are capped at 10,000 keys.
 - **Plain text only:** titles, names and chat are shown as text, never HTML. Control and invisible
   (bidi) characters are removed, and everything is length-capped.
-- **https only, public hosts only:** a stream must be an `https://` HLS playlist (`.m3u8`), and
+- **HTTPS URLs only; IP literals, recognised local names and credentials are rejected:** a stream must be an `https://` HLS playlist (`.m3u8`), and
   pictures must be `https://`. Anything else is left out, including:
   - IP addresses and local names (`.local`, `.lan`, `localhost`…);
   - credentials in the URL;
@@ -262,7 +295,7 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
    until a new announcement comes.
 
    Never dated more than 5 minutes in the future.
-4. **Playable:** a `streaming` tag that is a public https `.m3u8`. The first such tag is used;
+4. **Playable:** a `streaming` tag that is an https `.m3u8` URL passing the checks above. The first such tag is used;
    `moq://` and other kinds are skipped.
 5. **Not marked for adults.**
 
@@ -295,6 +328,7 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 
 | File | What |
 |---|---|
+| `assets/logo.svg` | The README's ASCII-art title (ANSI Shadow, in the Sofa repos' green and orange) |
 | `assets/brand/logo.svg` | The mark (copied to `public/icon.svg`: the favicon, the header and Settings → About) |
 | `assets/brand/logo-512.png` | The mark, 512×512 (`rsvg-convert -w 512 -h 512 assets/brand/logo.svg -o assets/brand/logo-512.png`) |
 | `tile/sofa-live.jpg` | Sofa's launcher tile, 1280×800, in the style of the Sofa Podcasts and Sofa Market tiles |
@@ -341,4 +375,12 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 | `src/ui/` | Svelte 5 screens, parts and dialogs |
 | `tests/` | vitest: stream rules, tags and URLs, chat, profiles and follows, relay budgets, pairing, the player, the server guards, zaps, the feature locks and build scan, posting and zaps as the unlocked build has them, and the whole app driven by remote keys |
 
-MIT licence.
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. This is a public repository, so **never commit secrets or personal details**. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+Stream titles, pictures and names shown in the screenshots belong to their streams' hosts; they are not covered by the MIT licence.
