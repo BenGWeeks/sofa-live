@@ -23,7 +23,7 @@
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import type { Event } from 'nostr-tools/pure';
+import { getEventHash, type Event } from 'nostr-tools/pure';
 import { isPublicHost, plainLine, publicHttpsUrl } from '../nostr/text.ts';
 
 export const LIVE_KIND = 30311;
@@ -209,12 +209,14 @@ export function parseLiveEvent(event: Event, now: number, { hideAdult = true }: 
   if (adult && hideAdult) return null;
   const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
   const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
+  const proven = hostProven(event, address);
   return {
     key: `${event.pubkey}:${d}`,
     address,
     pubkey: event.pubkey,
-    host: hostOf(event),
-    hostProven: hostProven(event, address),
+    // A host who never agreed (no valid proof) is not shown as the host: the author is.
+    host: proven ? hostOf(event) : event.pubkey,
+    hostProven: proven,
     title,
     summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
     image: publicHttpsUrl(tagValue(event, 'image')),
@@ -231,11 +233,19 @@ export function parseLiveEvent(event: Event, now: number, { hideAdult = true }: 
 /** Newer first; on a tie, the lower id (as NIP-01 says for replaceable events). */
 const newestFirst = (a: Event, b: Event): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+/** The address an announcement is for (`pubkey:d`), or null if it has no d tag. */
+export function addressKey(e: Event): string | null {
+  const d = tagValue(e, 'd');
+  return d === undefined ? null : `${e.pubkey}:${d}`;
+}
+
 /**
  * The newest event with a good signature for each address (pubkey + d tag). A forged "newer"
  * event cannot hide a stream: it fails its signature and the next one counts. A forged copy with
  * the same id as a good one (only its signature differs) can't hide it either: copies are told
- * apart by id and signature, and each one is checked before it is put aside.
+ * apart by id and signature, and each one is checked before it is put aside. One is put aside by
+ * its id and signature only if its body matches its id (then that pair fails whatever it comes
+ * with); a damaged body is just skipped, so it can't stand in for the intact copy.
  */
 export function newestByAddress(events: Event[], verify: (e: Event) => boolean): Event[] {
   const groups = new Map<string, Event[]>();
@@ -254,7 +264,9 @@ export function newestByAddress(events: Event[], verify: (e: Event) => boolean):
       const copy = `${e.id}:${e.sig}`;
       if (failed.has(copy)) continue;
       if (verify(e)) { out.push(e); break; }
-      failed.add(copy);
+      let bodyMatches = false;
+      try { bodyMatches = getEventHash(e) === e.id; } catch { /* not an event's shape */ }
+      if (bodyMatches) failed.add(copy);
     }
   }
   return out;
@@ -268,12 +280,44 @@ export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ??
  * Two addresses with the same playlist are two streams (each with its own host and chat).
  */
 export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean, options: CollectOptions = {}): LiveStream[] {
+  return streamsOf(newestByAddress(events, verify), now, options);
+}
+
+/**
+ * Streams from announcements already checked (one per address): the ones to show, best first.
+ * Hidden ones (marked for adults, when hiding them) are left out before the MAX_STREAMS cut, so
+ * they never take a family stream's place.
+ */
+export function streamsOf(latest: Iterable<Event>, now: number, options: CollectOptions = {}): LiveStream[] {
   const streams: LiveStream[] = [];
-  for (const e of newestByAddress(events, verify)) {
+  for (const e of latest) {
     const s = parseLiveEvent(e, now, options);
     if (s) streams.push(s);
   }
   return streams.sort(byViewers).slice(0, MAX_STREAMS);
+}
+
+/** Addresses remembered between reads, at most. */
+export const MAX_KNOWN = 2000;
+
+/**
+ * The newest signed announcement for each address, kept from read to read: every kind of one
+ * (live, ended, marked for adults), since a newer "ended" or a newer adult mark must win over an
+ * older copy a later read brings back. A read updates it: an address's newer announcement
+ * replaces the one kept, never an older one. A complete read also forgets the addresses it didn't
+ * bring (gone); an incomplete one keeps them. Announcements too old to be live are dropped.
+ */
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { complete, now }: { complete: boolean; now: number }): Map<string, Event> {
+  const next = new Map<string, Event>(complete ? [] : known);
+  for (const e of newestByAddress(events, verify)) {
+    const key = addressKey(e)!;
+    const kept = known.get(key);
+    next.set(key, kept && newestFirst(kept, e) < 0 ? kept : e);
+  }
+  const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
+  for (const [key, e] of next) if (e.created_at < oldest) next.delete(key);
+  if (next.size <= MAX_KNOWN) return next;
+  return new Map([...next].sort(([, a], [, b]) => newestFirst(a, b)).slice(0, MAX_KNOWN));
 }
 
 /** Still live by the clock (a list kept from an earlier read is checked again with this). */

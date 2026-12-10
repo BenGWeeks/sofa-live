@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient } from '../src/lib/live/streams.ts';
+import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient, streamsOf, updateLatest } from '../src/lib/live/streams.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { forged, liveEvent, NOW, person, type Person } from './fixtures.ts';
 
@@ -14,14 +14,17 @@ const collect = (events: Parameters<typeof collectLiveStreams>[0]) => collectLiv
 
 describe('reading a live event (kind 30311)', () => {
   it('takes what a tile shows: title, picture, host, viewers, topics, stream', () => {
-    const s = parseLiveEvent(liveEvent(service, { title: 'Cowboy Coffee Radio', image: 'https://image.nostr.build/a.jpg', viewers: 5, topics: ['music', 'radio'], host: alice.pk }), NOW)!;
+    const s = parseLiveEvent(liveEvent(service, { title: 'Cowboy Coffee Radio', image: 'https://image.nostr.build/a.jpg', viewers: 5, topics: ['music', 'radio'], extra: [['p', alice.pk, '', 'Host', proof(alice, `30311:${service.pk}:stream-1`)]] }), NOW)!;
     expect(s).toMatchObject({ title: 'Cowboy Coffee Radio', image: 'https://image.nostr.build/a.jpg', viewers: 5, topics: ['music', 'radio'], host: alice.pk, pubkey: service.pk });
     expect(s.key).toBe(`${service.pk}:stream-1`);
     expect(s.address).toBe(`30311:${service.pk}:stream-1`);
   });
 
   it('the host is the p tag with the Host role, in any case; else the author', () => {
-    expect(parseLiveEvent(liveEvent(service, { extra: [['p', alice.pk, '', 'host']] }), NOW)!.host).toBe(alice.pk);
+    const hosted = proof(alice, `30311:${service.pk}:stream-1`);
+    expect(parseLiveEvent(liveEvent(service, { extra: [['p', alice.pk, '', 'host', hosted]] }), NOW)!.host).toBe(alice.pk);
+    // Named, but never agreed (no proof): the author is shown instead.
+    expect(parseLiveEvent(liveEvent(service, { extra: [['p', alice.pk, '', 'host']] }), NOW)!.host).toBe(service.pk);
     expect(parseLiveEvent(liveEvent(service, { extra: [['p', alice.pk, '', 'Speaker']] }), NOW)!.host).toBe(service.pk);
     expect(parseLiveEvent(liveEvent(service, { extra: [['p', 'not-a-key', '', 'Host']] }), NOW)!.host).toBe(service.pk);
   });
@@ -258,7 +261,7 @@ describe('Home rows', () => {
     ];
     for (const claim of claims) {
       const s = collect([claim]);
-      expect(s[0]!.host).toBe(bob.pk);
+      expect(s[0]!.host).toBe(service.pk); // never shown as Bob's
       expect(s[0]!.hostProven).toBe(false);
       expect(buildRows(s, { follows: new Set([bob.pk]) }).map((r) => r.id)).toEqual(['live']);
     }
@@ -276,5 +279,38 @@ describe('Home rows', () => {
     expect(viewersLabel(1250)).toBe('1.3k watching');
     expect(viewersLabel(12_000)).toBe('12k watching');
     expect(viewersLabel(null)).toBe('');
+  });
+});
+
+describe('review of da9f297: copies and hosts', () => {
+  it('a damaged body under a good id and signature can’t stand in for the intact copy', () => {
+    const good = liveEvent(alice, { d: 'x', title: 'Real' });
+    const damaged = { ...good, tags: good.tags.map((t) => (t[0] === 'title' ? ['title', 'Changed'] : t)) };
+    // The damaged one comes first: it fails, but is not remembered as "this id and signature fail".
+    expect(collectLiveStreams([damaged, good], NOW, signedEvent).map((s) => s.title)).toEqual(['Real']);
+    expect(collectLiveStreams([good, damaged], NOW, signedEvent).map((s) => s.title)).toEqual(['Real']);
+  });
+
+  it('a host who never agreed is not shown as the host: the author is', () => {
+    const named = person();
+    const [s] = collectLiveStreams([liveEvent(alice, { d: 'h', host: named.pk })], NOW, signedEvent);
+    expect(s!.hostProven).toBe(false);
+    expect(s!.host).toBe(alice.pk);
+  });
+
+  it('newest per address is kept from read to read, whatever its status', () => {
+    const live = liveEvent(alice, { d: 'k', at: NOW - 600 });
+    const ended = liveEvent(alice, { d: 'k', at: NOW - 60, status: 'ended' });
+    let known = updateLatest(new Map(), [ended], signedEvent, { complete: true, now: NOW });
+    known = updateLatest(known, [live], signedEvent, { complete: false, now: NOW });
+    expect([...known.values()]).toEqual([ended]);
+    known = updateLatest(known, [live], signedEvent, { complete: true, now: NOW });
+    expect([...known.values()]).toEqual([ended]);
+    expect(streamsOf(known.values(), NOW)).toEqual([]);
+    // A complete read without the address forgets it; an incomplete one keeps it.
+    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW }).size).toBe(1);
+    expect(updateLatest(known, [], signedEvent, { complete: true, now: NOW }).size).toBe(0);
+    // Too old to be live: dropped.
+    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW + 3 * 86_400 }).size).toBe(0);
   });
 });

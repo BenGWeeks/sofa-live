@@ -152,6 +152,35 @@ describe('when relays fail', () => {
     expect(a.streams.map((s) => s.pubkey)).toEqual([host2.pk]);
   });
 
+  it('the newest announcement for an address wins: an older copy, in any later read, can’t bring back one marked for adults or ended', async () => {
+    for (const newer of [
+      liveEvent(host1, { d: 'a', at: NOW - 30, topics: ['nsfw'], streaming: 'https://tv.example.org/a.m3u8' }), // marked for adults since
+      liveEvent(host1, { d: 'a', at: NOW - 30, status: 'ended', streaming: 'https://tv.example.org/a.m3u8' }), // ended since
+    ]) {
+      const older = liveEvent(host1, { d: 'a', at: NOW - 600, streaming: 'https://tv.example.org/a.m3u8' });
+      const reader = new FakeReader([older]);
+      const a = make(reader);
+      await a.start();
+      expect(a.streams.map((s) => s.pubkey)).toEqual([host1.pk]);
+      // The newer announcement comes (in a cut-short read): the tile goes.
+      reader.complete = false;
+      reader.events = [newer];
+      await a.refresh();
+      expect(a.streams).toEqual([]);
+      // Then an older, unmarked live copy, cut short or complete: still no tile.
+      reader.events = [older];
+      await a.refresh();
+      expect(a.streams).toEqual([]);
+      reader.complete = true;
+      await a.refresh();
+      expect(a.streams).toEqual([]);
+      // And a failed read keeps it so.
+      reader.fail = true;
+      await a.refresh();
+      expect(a.streams).toEqual([]);
+    }
+  });
+
   it('a failed read drops what is no longer fresh', async () => {
     let now = NOW;
     const reader = new FakeReader([liveEvent(host1, { at: NOW - 60 })]);

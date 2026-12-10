@@ -14,7 +14,7 @@ import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
 import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
-import { buildRows, collectLiveStreams, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, MAX_STREAMS, stillFresh, byViewers, type LiveStream, type Row } from './live/streams.ts';
+import { buildRows, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
 import { ACCOUNT_KEY, loadAccount, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
@@ -83,6 +83,7 @@ export class LiveApp {
   /** The TV's own settings (Hide adult streams). */
   settings = $state<Settings>({ hideAdult: true });
   /** The streams shown: without those marked for adults, unless Settings says otherwise. */
+  /** What may be shown: `streams` is made with the setting already; this holds to it whatever happens. */
   visible = $derived<LiveStream[]>(this.settings.hideAdult ? this.streams.filter((s) => !s.adult) : this.streams);
   /** Who the signed-in person follows; null until read (or signed out). */
   follows = $state<Set<string> | null>(null);
@@ -101,6 +102,8 @@ export class LiveApp {
   #lookups: Lookup[] = [];
   #running = 0;
   #refreshing: Promise<void> | null = null;
+  /** The newest signed announcement for each address, from read to read (see updateLatest). */
+  #latest = new Map<string, Event>();
   #toastId = 0;
   #phone: PhoneSigner;
   #publish: Publisher;
@@ -176,24 +179,19 @@ export class LiveApp {
       const since = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
       const { events, complete } = await this.reader.query(this.relays, [{ kinds: [LIVE_KIND], since, limit: LIVE_LIMIT }]);
       const at = this.now();
-      // Adult streams are kept (marked) so the setting takes effect at once; they are shown only if it is off.
-      const found = collectLiveStreams(events, at, this.verify, { hideAdult: false });
-      if (complete) {
-        this.streams = found;
-        this.confirmed = true;
-      } else {
-        // Cut short: what came is added to what was shown (still live by the clock), nothing dropped for not being sent.
-        const keys = new Set(found.map((s) => s.key));
-        this.streams = [...found, ...this.streams.filter((s) => !keys.has(s.key) && stillFresh(s, at))].sort(byViewers).slice(0, MAX_STREAMS);
-      }
+      // The newest announcement per address wins, whichever read brought it: an older copy can't
+      // bring back a stream that has ended or was marked for adults since. Cut short, nothing is
+      // dropped for not being sent (but it must still be live by the clock).
+      this.#latest = updateLatest(this.#latest, events, this.verify, { complete, now: at });
+      this.#showLatest(at);
+      if (complete) this.confirmed = true;
       this.partial = !complete;
       this.error = '';
       this.#forgetChangedSound();
       void this.wantProfiles(this.visible.map((s) => s.host));
     } catch {
       // Keep what is already shown, but only what is still live by the clock.
-      const at = this.now();
-      this.streams = this.streams.filter((s) => stillFresh(s, at));
+      this.#showLatest(this.now());
       this.error = UNREACHABLE;
     } finally {
       this.loading = false;
@@ -402,7 +400,16 @@ export class LiveApp {
   setHideAdult(hide: boolean): void {
     this.settings = { ...this.settings, hideAdult: hide };
     saveSettings(this.storage, this.settings);
+    this.#showLatest(this.now());
     if (!hide) void this.wantProfiles(this.visible.map((s) => s.host));
+  }
+
+  /**
+   * The streams to show, from the newest announcements kept: hidden ones (marked for adults,
+   * while hiding them) are left out before the cut to MAX_STREAMS, so they never take a place.
+   */
+  #showLatest(now: number): void {
+    this.streams = streamsOf(this.#latest.values(), now, { hideAdult: this.settings.hideAdult });
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {

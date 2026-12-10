@@ -135,7 +135,23 @@ describe('settings', () => {
     expect(parseRelays(Array.from({ length: 12 }, (_, i) => `wss://r${i}.example.org`).join(','))).toHaveLength(8);
     // Set, but nothing usable: refused, never swapped for the public relays.
     expect(() => parseRelays('ws://only-plain.example.org')).toThrow(/no usable relay/);
-    expect(parseRelays('')).toEqual(DEFAULT_RELAYS);
+    // Not set at all: the public relays. Set but blank: refused too.
+    expect(parseRelays(undefined)).toEqual(DEFAULT_RELAYS);
+    expect(() => parseRelays('')).toThrow(/blank/);
+    expect(() => parseRelays('  ')).toThrow(/blank/);
+    expect(() => loadEnv('/nonexistent', { NOSTR_RELAYS: '' })).toThrow(/blank/);
+  });
+
+  it('.env: a blank NOSTR_RELAYS line is refused; a .env that can’t be read is an error, not an absence', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sofa-live-env-'));
+    writeFileSync(join(dir, '.env'), 'NOSTR_RELAYS=\n');
+    expect(() => loadEnv(dir, {})).toThrow(/blank/);
+    writeFileSync(join(dir, '.env'), 'NOSTR_RELAYS=wss://private.example.org\n');
+    expect(loadEnv(dir, {}).relays).toEqual(['wss://private.example.org']);
+    // A directory where the file should be: can't be read (as unreadable permissions would be).
+    const broken = mkdtempSync(join(tmpdir(), 'sofa-live-env-'));
+    mkdirSync(join(broken, '.env'));
+    expect(() => loadEnv(broken, {})).toThrow(/Can’t read .env|Can't read .env/);
   });
 
   it('.env lines, and a bad port falls back', () => {

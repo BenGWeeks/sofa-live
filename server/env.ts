@@ -30,12 +30,13 @@ export const DEFAULT_PORT = 5178;
 export class EnvError extends Error {}
 
 /**
- * wss:// relay addresses only, no credentials, without repeats, at most MAX_RELAYS. Not set: the
- * built-in public relays. Set, but with no usable relay in it: refused (the server won't start),
- * never quietly swapped for the public ones the owner didn't choose.
+ * wss:// relay addresses only, no credentials, without repeats, at most MAX_RELAYS. Not set at
+ * all: the built-in public relays. Set, but blank or with no usable relay in it: refused (the
+ * server won't start), never quietly swapped for the public ones the owner didn't choose.
  */
 export function parseRelays(value: string | undefined): string[] {
-  if (!value?.trim()) return [...DEFAULT_RELAYS];
+  if (value === undefined) return [...DEFAULT_RELAYS];
+  if (!value.trim()) throw new EnvError('NOSTR_RELAYS is set but blank: give wss:// relays, or remove the line to use the public ones');
   const list = value.split(',').map((s) => s.trim()).filter((r) => {
     try { const u = new URL(r); return u.protocol === 'wss:' && !u.username && !u.password; } catch { return false; }
   });
@@ -46,7 +47,12 @@ export function parseRelays(value: string | undefined): string[] {
 
 export function loadEnv(projectDir: string, base: Record<string, string | undefined> = process.env): Env {
   let file: Record<string, string> = {};
-  try { file = parseDotEnv(readFileSync(join(projectDir, '.env'), 'utf8')); } catch { /* no .env: fine */ }
+  try {
+    file = parseDotEnv(readFileSync(join(projectDir, '.env'), 'utf8'));
+  } catch (e) {
+    // No .env is fine; one that is there but can't be read is not (it may name private relays).
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new EnvError(`Can't read .env: ${(e as Error).message}`);
+  }
   // Real environment variables win over the file.
   const get = (key: string): string | undefined => {
     const v = base[key] ?? file[key];
@@ -55,6 +61,7 @@ export function loadEnv(projectDir: string, base: Record<string, string | undefi
   const port = Number(get('PORT') ?? DEFAULT_PORT);
   return {
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT,
-    relays: parseRelays(get('NOSTR_RELAYS')),
+    // Set (even blank) is not the same as not set.
+    relays: parseRelays(base.NOSTR_RELAYS ?? file.NOSTR_RELAYS),
   };
 }
