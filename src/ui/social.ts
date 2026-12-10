@@ -17,8 +17,8 @@ export function whenCanPost(then: (pairing: string) => void): void {
   app.router.openDialog({
     kind: 'confirm', title: 'Allow posting to Nostr?', body: ALLOW_POSTING_BODY, confirmLabel: 'Allow posting', pairing,
     onConfirm: () => {
-      if (!app.stillSignedIn(pairing)) return;
-      app.approve(pairing);
+      // Refused if this TV signed out or in as someone else meanwhile (in another window, too).
+      if (!app.approve(pairing)) { app.toast('Signed-in account changed', 'error'); return; }
       app.toast('Posting allowed', 'ok');
       then(pairing);
     },

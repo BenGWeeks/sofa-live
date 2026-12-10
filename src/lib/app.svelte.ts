@@ -16,9 +16,9 @@ import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { ACCOUNT_KEY, loadAccount, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
-import { loadSettings, saveSettings, type Settings } from './settings.ts';
+import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from './settings.ts';
 import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
 import { LivePlayer, realHls, type HlsFactory } from './player/live-player.svelte.ts';
 
@@ -60,8 +60,21 @@ export class NotAllowed extends Error {}
 /** The kinds this build may ask the phone to sign: chat (1311) and zap requests (9734), each only if unlocked. */
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
+/** How a sign-out went: done; storage wouldn't forget it; or another account is signed in by now. */
+export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
+
+/** Signing in, when this TV's storage wouldn't keep it. */
+export const SIGN_IN_FAILED = 'Couldn’t sign in: this TV couldn’t save your sign-in. Try again.';
+
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
+
+/** The toast for a sign-out, however it went. */
+export function sayHowSignOutWent(result: SignOutResult): void {
+  if (result === 'signed-out') app.toast('Signed out');
+  else if (result === 'changed') app.toast('Signed-in account changed', 'error');
+  else app.toast(SIGN_OUT_FAILED, 'error');
+}
 
 export class LiveApp {
   router = new Router();
@@ -188,9 +201,9 @@ export class LiveApp {
       const { events, complete } = await this.reader.query(this.relays, [{ kinds: [LIVE_KIND], since, limit: LIVE_LIMIT }]);
       const at = this.now();
       // The newest announcement per address wins, whichever read brought it: an older copy can't
-      // bring back a stream that has ended or was marked for adults since. Cut short, nothing is
-      // dropped for not being sent (but it must still be live by the clock).
-      this.#latest = updateLatest(this.#latest, events, this.verify, { complete, now: at });
+      // bring back a stream that has ended or was marked for adults since. Nothing is dropped
+      // for not being sent (but it must still be live by the clock).
+      this.#latest = updateLatest(this.#latest, events, this.verify, { now: at });
       this.#showLatest(at);
       if (complete) this.confirmed = true;
       this.partial = !complete;
@@ -290,7 +303,7 @@ export class LiveApp {
    * acts for the account (Allow posting, a post, a zap) is bound to it, and closes if it changes.
    */
   get pairing(): string | null {
-    return this.account ? `${this.account.pubkey}:${this.account.pairedAt}` : null;
+    return this.account ? pairingId(this.account) : null;
   }
 
   /** Is this still the pairing a dialog was opened for? */
@@ -303,25 +316,36 @@ export class LiveApp {
     return !!this.account?.session && this.account.approvedAt !== null;
   }
 
-  signIn({ pubkey, session }: Paired): void {
+  /**
+   * Signed in with this pairing, once it is saved. False if this TV's storage wouldn't take it:
+   * then nobody new is shown as signed in (whoever is stored stays, as a restart would find).
+   */
+  signIn({ pubkey, session }: Paired): boolean {
+    const account: Account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
+    if (!saveAccount(this.storage, account)) return false;
     this.#stopSigning();
-    this.account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
-    saveAccount(this.storage, this.account);
+    this.account = account;
     this.follows = null;
     void this.loadAccountData();
+    return true;
   }
 
   /**
    * Sign out: the session, the approval and the key are forgotten, and anything waiting on the
-   * phone is stopped. False if this TV's storage couldn't forget them: then nothing is said to be
-   * signed out (a restart would sign back in), and the account stays as it is.
+   * phone is stopped. `pairing`: the one the confirmation was shown for; if what is stored is
+   * another by now (signed in again elsewhere), nothing is done ('changed'). 'not-forgotten' if
+   * this TV's storage couldn't forget it: then nothing is said to be signed out (a restart would
+   * sign back in), and the account stays as it is. Signing out always wins: it is never undone
+   * by an older write.
    */
-  signOut(): boolean {
+  signOut(pairing?: string | null): SignOutResult {
     this.#stopSigning();
-    if (!saveAccount(this.storage, null)) return false;
+    this.reconcileAccount();
+    if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
+    if (!saveAccount(this.storage, null)) return 'not-forgotten';
     this.account = null;
     this.follows = null;
-    return true;
+    return 'signed-out';
   }
 
   /**
@@ -343,10 +367,21 @@ export class LiveApp {
     if (stored) void this.loadAccountData();
   }
 
-  /** Reconcile on a change from another window, and on coming back (shown again, resumed). */
+  /** The settings, as stored: another window may have changed them (Hide adult streams). */
+  reconcileSettings(): void {
+    const stored = loadSettings(this.storage);
+    if (stored.hideAdult === this.settings.hideAdult) return;
+    this.settings = stored;
+    this.#showLatest(this.now());
+  }
+
+  /** Reconcile the account and settings on a change from another window, and on coming back (shown again, resumed). */
   watchAccount(win: Window = window): () => void {
-    const onStorage = (e: StorageEvent) => { if (e.key === ACCOUNT_KEY || e.key === null) this.reconcileAccount(); };
-    const onShown = () => { if (win.document.visibilityState !== 'hidden') this.reconcileAccount(); };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ACCOUNT_KEY || e.key === null) this.reconcileAccount();
+      if (e.key === SETTINGS_KEY || e.key === null) this.reconcileSettings();
+    };
+    const onShown = () => { if (win.document.visibilityState !== 'hidden') { this.reconcileAccount(); this.reconcileSettings(); } };
     win.addEventListener('storage', onStorage);
     win.addEventListener('pageshow', onShown);
     win.addEventListener('focus', onShown);
@@ -361,11 +396,20 @@ export class LiveApp {
     };
   }
 
-  /** "Allow posting": for this pairing only (a new pairing asks again). */
-  approve(pairing: string | null): void {
-    if (!this.account?.session || !this.stillSignedIn(pairing)) return;
-    this.account = { ...this.account, approvedAt: this.now() };
-    saveAccount(this.storage, this.account);
+  /**
+   * "Allow posting": for this pairing only (a new pairing asks again). Storage is read first: if
+   * it no longer holds this pairing (signed out, or in as someone else, in another window), the
+   * approval is refused and nothing is written. Only the approval is changed in what was read,
+   * so an old account is never written back over a sign-out.
+   */
+  approve(pairing: string | null): boolean {
+    this.reconcileAccount();
+    const stored = loadAccount(this.storage);
+    if (!stored?.session || !this.stillSignedIn(pairing) || !samePairing(stored, this.account)) return false;
+    const next: Account = { ...stored, approvedAt: this.now() };
+    if (!saveAccount(this.storage, next)) return false;
+    this.account = next;
+    return true;
   }
 
   #stopSigning(): void {
@@ -380,6 +424,8 @@ export class LiveApp {
   async sign(template: EventTemplate, pairing: string | null, signal?: AbortSignal): Promise<VerifiedEvent> {
     // Only what this build can post, whatever was approved before (a session from an unlocked build).
     if (!SIGNABLE.has(template.kind)) throw new NotAllowed('This version can’t post that');
+    // What is stored is the truth (another window may have signed out): read it before and after.
+    this.reconcileAccount();
     const account = this.account;
     if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
     if (!this.approved) throw new NotAllowed('Posting isn’t allowed yet');
@@ -389,7 +435,8 @@ export class LiveApp {
     this.#signing.add(mine);
     try {
       const event = await this.#phone(account, template, { relays: this.relays, signal: mine.signal });
-      if (!this.stillSignedIn(pairing) || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
+      this.reconcileAccount();
+      if (!this.stillSignedIn(pairing) || !this.approved || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
       return event;
     } finally {
       this.#signing.delete(mine);

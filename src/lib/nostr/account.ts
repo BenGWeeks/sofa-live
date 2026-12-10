@@ -86,6 +86,22 @@ export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, ac
   }
 }
 
+const ids = new WeakMap<Account, string>();
+/**
+ * One pairing's own id, for binding dialogs to it: the person, this pairing's client key (a new
+ * one each time, so two pairings of the same person in the same second differ) and when.
+ */
+export function pairingId(account: Account): string {
+  let id = ids.get(account);
+  if (id === undefined) {
+    let client = 'none';
+    if (account.session) { try { client = getPublicKey(hexToBytes(account.session.clientSecret)); } catch { /* unreadable: none */ } }
+    id = `${account.pubkey}:${client}:${account.pairedAt}`;
+    ids.set(account, id);
+  }
+  return id;
+}
+
 /** The same pairing (the same person, through the same phone session), whatever its approval. */
 export function samePairing(a: Account | null, b: Account | null): boolean {
   if (!a || !b) return a === b;

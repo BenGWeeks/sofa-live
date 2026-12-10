@@ -54,7 +54,8 @@ export function wordsToBytes(words: number[], pad: boolean): Uint8Array {
   return Uint8Array.from(out);
 }
 
-const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+// Browser-safe (the page decodes receipts too): no Node Buffer.
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const number = (words: number[]) => words.reduce((a, w) => a * 32 + w, 0);
 
 function amountOf(hrp: string): number | null {

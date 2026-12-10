@@ -4,7 +4,7 @@
    * public key and keeps the session (never their private key), and hangs up once it has them.
    */
   import { onMount } from 'svelte';
-  import { app } from '../../lib/app.svelte.ts';
+  import { app, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
   import { startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import QrCode from '../parts/QrCode.svelte';
@@ -22,7 +22,8 @@
     const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
     mine.paired.then((paired) => {
       if (gone || pairing !== mine) return;
-      app.signIn(paired);
+      // Not saved on this TV: not signed in (and nobody else is shown as if they were).
+      if (!app.signIn(paired)) { app.toast(SIGN_IN_FAILED, 'error'); failed = true; return; }
       app.toast('Signed in', 'ok');
       app.router.closeDialog();
     }, () => {

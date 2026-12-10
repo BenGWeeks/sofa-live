@@ -47,8 +47,13 @@ on, into `dist-unlocked/` (for screenshots and trying it; never installed).
 Both need you signed in, and **Allow posting** said once on the TV (Settings, or the first
 time): posts on Nostr are public and permanent. That approval belongs to the pairing: a new
 pairing asks again, and **Sign out** forgets the session, the approval and your key. A dialog
-acting for your account closes if the account changes while it is open. Your phone approves each
-signature, and what it signs must be exactly what was asked, or it is not used.
+acting for your account (Allow posting, Sign out, a post, a zap) is bound to that pairing and
+closes if it changes while it is open. What this TV has stored is the truth, across windows and
+after a suspend: approving, signing and signing out read it first (signing reads it again after
+the phone answers), and a sign-out is never undone by an older window writing its account back.
+A sign-in or sign-out this TV's storage won't take is said plainly, never shown as done. Your
+phone approves each signature, and what it signs must be exactly what was asked, or it is not
+used.
 
 - **Chat:** with the chat open, **Say something** opens the on-screen keyboard (copied from Sofa
   Podcasts; a plugged-in keyboard and paste work too). Your message is cleaned to one plain line
@@ -69,7 +74,9 @@ signature, and what it signs must be exactly what was asked, or it is not used.
      amount in millisats and the relays for the receipt, with your comment as its content. Only
      the configured relays that are plain public addresses (`wss://host[:port]`, no path, query
      or credentials) are named, and the dialog says which: the request goes to the Lightning
-     address's server and can end up public in the receipt.
+     address's server and can end up public in the receipt. A private relay on an ordinary
+     public-looking name (`relay.mycompany.com`) can't be told apart from a public one, so it is
+     named too (accepted): keep such relays out of `NOSTR_RELAYS` on a TV that zaps.
   4. The server checks it (signed, one stream, one host, the amount chosen, made in the last ten
      minutes) and asks the callback for an invoice with `nostr=` (that zap request, exactly) and
      `amount`. The invoice is checked in full (`shared/bolt11.ts`, from Sofa Podcasts):
@@ -208,8 +215,12 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 1. **One stream per address:** its author's pubkey plus its `d` tag. The newest validly signed
    event wins, before anything else is checked, so a newer `ended` (or a newer mark for adults)
-   replaces an older `live`. That newest one is kept from read to read, so a later read that
-   brings only an older copy (a relay behind the others) can't bring the stream back. A forged
+   replaces an older `live`. That newest one is kept from read to read until it is too old to be
+   live, even through reads that leave the address out (one relay finishing is enough to call a
+   read complete), so a later read that brings only an older copy (a relay behind the others)
+   can't bring the stream back. One dated more than 5 minutes ahead is never kept, so it can't
+   stand over correctly dated ones (a broadcaster's clock, corrected). At most 2,000 addresses
+   are kept; past that, ones that could be shown go last. A forged
    or damaged copy with the same id can't hide the real one (each copy is checked). Two
    addresses that give the same playlist are two streams, each with its own host and chat.
 2. **`status` is `live`.**
@@ -225,8 +236,9 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 **The host** is the `p` tag with the Host role (any case), because services such as zap.stream
 sign events with their own key, but only with NIP-53's proof (their signature over the stream's
-address): anyone can name anyone. Without the proof, the event's author is shown as the host,
-and the named person is never shown, nor counts as "someone you follow". Hosts' names and
+address): anyone can name anyone. Without the proof, the named person is never shown, nor
+counts as "someone you follow", and nobody is shown as the host: the tile and player say
+"Announced by" the event's author (who signed it) instead. Hosts' names and
 pictures come from their kind 0 profiles.
 
 **Topic tags** are shown in lower case, without zap.stream's category prefixes

@@ -40,6 +40,8 @@
   const stream = $derived(list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
   const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
   const host = $derived(stream ? displayName(stream.host, profile) : '');
+  // A named host who never confirmed it: the one who announced it is shown, as that.
+  const byline = $derived(stream && !stream.hostProven ? `Announced by ${host}` : host);
   const radio = $derived(player.audioOnly !== false);
 
   let overlay = $state(true);
@@ -140,7 +142,7 @@
       <div class="about">
         <span class="live-badge">LIVE</span>
         <h1 class="clamp2">{stream.title}</h1>
-        <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="3.6rem" /><span class="name">{host}</span></p>
+        <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="3.6rem" /><span class="name">{byline}</span></p>
         {#if stream.viewers !== null}<p class="viewers"><Icon name="eye" />{viewersLabel(stream.viewers)}</p>{/if}
         {#if player.audioOnly === true}
           <Equaliser playing={player.state === 'playing' && !player.buffering} />
@@ -175,7 +177,7 @@
         <span class="live-badge">LIVE</span>
         <div class="info">
           <p class="title">{stream.title}</p>
-          <p class="meta"><Avatar picture={profile?.picture ?? ''} name={host} size="2.6rem" />{host}{#if stream.viewers !== null}<span class="dot">·</span><Icon name="eye" />{viewersLabel(stream.viewers)}{/if}</p>
+          <p class="meta"><Avatar picture={profile?.picture ?? ''} name={host} size="2.6rem" />{byline}{#if stream.viewers !== null}<span class="dot">·</span><Icon name="eye" />{viewersLabel(stream.viewers)}{/if}</p>
         </div>
       </div>
     {/if}

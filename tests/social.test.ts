@@ -180,6 +180,56 @@ describe('posting to chat (unlocked build)', () => {
   });
 });
 
+describe('review of d5ab9af (UI)', () => {
+  it('the account menu’s sign-out confirmation closes when another account is stored, and that account stays', async () => {
+    await start(5);
+    click($('account'));
+    await vi.waitFor(() => expect($('account-sign-out')).toBeTruthy());
+    click($('account-sign-out'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out?'));
+    const other = { pubkey: fan.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null };
+    store.set(ACCOUNT_KEY, JSON.stringify(other));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(JSON.parse(store.get(ACCOUNT_KEY)!)).toEqual(other);
+    expect(app.account?.pubkey).toBe(fan.pk);
+  });
+
+  it('a stream whose named host never confirmed it says who announced it, not who hosts it', async () => {
+    await start(5);
+    const tile = (key: string) => document.querySelector(`[data-key="live:${key}"]`)!;
+    expect(tile(`${service.pk}:c`).textContent).toContain('Announced by');
+    expect(tile(`${service.pk}:c`).getAttribute('aria-label')).toContain('Announced by');
+    expect(tile(`${host.pk}:a`).textContent).not.toContain('Announced by');
+    await openPlayer(`${service.pk}:c`);
+    expect(document.querySelector('.player')!.textContent).toContain('Announced by');
+  });
+
+  it('closing the chat stops a zapper’s name lookup under way', async () => {
+    await start(5);
+    await openPlayer(`${host.pk}:a`);
+    click($('zap'));
+    await vi.waitFor(() => expect($('zap-send')).toBeTruthy());
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    flushSync();
+    click($('chat'));
+    const address = `30311:${host.pk}:a`;
+    const sub = await vi.waitFor(() => { const x = reader.subscriptions.find((y) => y.filters.some((f) => f.kinds?.includes(9735) && f['#a'])); expect(x).toBeTruthy(); return x!; });
+    const stranger = person();
+    const request = finalizeEvent({ kind: 9734, created_at: NOW, content: '', tags: [['relays', 'wss://relay.example.org'], ['amount', '100000'], ['p', host.pk], ['a', address]] }, stranger.sk);
+    const bolt11 = signedInvoice({ amount: '1u', timestamp: NOW, descriptionHash: sha256(JSON.stringify(request)) }).invoice;
+    reader.hold = true;
+    sub.handlers.onEvent(finalizeEvent({ kind: 9735, created_at: NOW, content: '', tags: [['p', host.pk], ['a', address], ['bolt11', bolt11], ['description', JSON.stringify(request)]] }, lnServer.sk));
+    flushSync();
+    const lookup = await vi.waitFor(() => { const h = reader.held.find((x) => x.filters.some((f) => f.authors?.includes(stranger.pk))); expect(h).toBeTruthy(); return h!; });
+    click($('chat')); // Hide chat
+    await vi.waitFor(() => expect(lookup.aborted).toBe(true));
+    expect(sub.closed).toBe(true);
+    reader.hold = false;
+  });
+});
+
 describe('zaps (unlocked build)', () => {
   it('a streamer whose address can’t take zaps: said plainly, nothing else offered', async () => {
     await start(5);

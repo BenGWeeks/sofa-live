@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
-  import { app, SIGN_OUT_FAILED } from '../../lib/app.svelte.ts';
+  import { app, sayHowSignOutWent } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
   const POSTS = CHAT_POSTING || ZAPS;
@@ -10,11 +10,12 @@
   const name = $derived(pubkey ? displayName(pubkey, app.profiles.get(pubkey)) : '');
 
   function signOut() {
+    const pairing = app.pairing;
     app.router.openDialog({
       kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
       body: 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.',
-      onConfirm: () => { if (app.signOut()) app.toast('Signed out'); else app.toast(SIGN_OUT_FAILED, 'error'); },
-      pairing: app.pairing,
+      onConfirm: () => sayHowSignOutWent(app.signOut(pairing)),
+      pairing,
     });
   }
 
@@ -33,7 +34,7 @@
     app.router.openDialog({
       kind: 'confirm', title: 'Allow posting to Nostr?', confirmLabel: 'Allow posting', pairing,
       body: 'Posts on Nostr are public and permanent: they can’t really be deleted. Sofa Live only posts when you choose to (a chat message, or a zap), shows you exactly what it will post first, and your signer app on your phone approves each one.',
-      onConfirm: () => { app.approve(pairing); app.toast('Posting allowed', 'ok'); },
+      onConfirm: () => { if (app.approve(pairing)) app.toast('Posting allowed', 'ok'); else app.toast('Signed-in account changed', 'error'); },
     });
   }
 </script>

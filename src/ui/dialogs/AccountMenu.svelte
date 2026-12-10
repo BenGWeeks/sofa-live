@@ -4,7 +4,7 @@
    * focusable), what that is used for, and Sign out. Back closes it.
    */
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
-  import { app, SIGN_OUT_FAILED } from '../../lib/app.svelte.ts';
+  import { app, sayHowSignOutWent } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import { shortNpub } from '../../lib/nostr/text.ts';
   import Avatar from '../parts/Avatar.svelte';
@@ -17,10 +17,13 @@
   const name = $derived(pubkey ? displayName(pubkey, profile) : '');
 
   function signOut() {
+    // Bound to this pairing: closed if another account is signed in by then, and refused if so.
+    const pairing = app.pairing;
     router.closeDialog(() => router.openDialog({
       kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
       body: 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.',
-      onConfirm: () => { if (app.signOut()) app.toast('Signed out'); else app.toast(SIGN_OUT_FAILED, 'error'); },
+      onConfirm: () => sayHowSignOutWent(app.signOut(pairing)),
+      pairing,
     }));
   }
 </script>

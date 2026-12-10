@@ -181,6 +181,30 @@ describe('when relays fail', () => {
     }
   });
 
+  it('the reviewer’s five reads: a newer adult or ended one is remembered even when a complete read leaves the address out', async () => {
+    for (const change of [{ topics: ['nsfw'] }, { status: 'ended' }]) {
+      const older = liveEvent(host1, { d: 'a', at: NOW - 600, streaming: 'https://tv.example.org/a.m3u8' });
+      const newer = liveEvent(host1, { d: 'a', at: NOW - 30, streaming: 'https://tv.example.org/a.m3u8', ...change });
+      const reader = new FakeReader([older]);
+      const a = make(reader);
+      await a.start();
+      expect(a.streams).toHaveLength(1); // 1. the older live one
+      reader.events = [newer];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 2. the newer one hides it
+      reader.events = [older];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 3. the older copy again: still hidden
+      reader.complete = true;
+      reader.events = [];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 4. a complete read without the address
+      reader.events = [older];
+      await a.refresh();
+      expect(a.streams).toHaveLength(0); // 5. the older copy once more: still hidden
+    }
+  });
+
   it('a failed read drops what is no longer fresh', async () => {
     let now = NOW;
     const reader = new FakeReader([liveEvent(host1, { at: NOW - 60 })]);

@@ -10,9 +10,11 @@
   let { stream, key, autofocus = false, onplay }: { stream: LiveStream; key: string; autofocus?: boolean; onplay: () => void } = $props();
   const profile = $derived(app.profiles.get(stream.host));
   const host = $derived(displayName(stream.host, profile));
+  // A named host who never confirmed it: the one who announced it is shown, as that.
+  const byline = $derived(stream.hostProven ? host : `Announced by ${host}`);
 </script>
 
-<button class="tile" data-focusable data-key={key} data-autofocus={autofocus || undefined} onclick={onplay} aria-label="{stream.title}, {host}{stream.adult ? ', for adults' : ''}">
+<button class="tile" data-focusable data-key={key} data-autofocus={autofocus || undefined} onclick={onplay} aria-label="{stream.title}, {byline}{stream.adult ? ', for adults' : ''}">
   <div class="picture">
     <Artwork {stream} />
     <span class="live-badge badge">LIVE</span>
@@ -21,7 +23,7 @@
   </div>
   <div class="text">
     <h3 class="clamp2">{stream.title}</h3>
-    <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="2.8rem" /><span class="name">{host}</span></p>
+    <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="2.8rem" /><span class="name">{byline}</span></p>
     {#if stream.topics.length}
       <p class="topics">{#each stream.topics.slice(0, SHOWN_TOPICS) as t (t)}<span class="pill">#{t}</span>{/each}</p>
     {/if}

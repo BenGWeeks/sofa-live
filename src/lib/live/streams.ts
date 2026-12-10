@@ -280,7 +280,8 @@ export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ??
  * Two addresses with the same playlist are two streams (each with its own host and chat).
  */
 export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean, options: CollectOptions = {}): LiveStream[] {
-  return streamsOf(newestByAddress(events, verify), now, options);
+  // Dated too far ahead: not one to count (it can't stand over a correctly dated one either).
+  return streamsOf(newestByAddress(events.filter((e) => e.created_at <= now + FUTURE_SLACK_S), verify), now, options);
 }
 
 /**
@@ -304,20 +305,29 @@ export const MAX_KNOWN = 2000;
  * The newest signed announcement for each address, kept from read to read: every kind of one
  * (live, ended, marked for adults), since a newer "ended" or a newer adult mark must win over an
  * older copy a later read brings back. A read updates it: an address's newer announcement
- * replaces the one kept, never an older one. A complete read also forgets the addresses it didn't
- * bring (gone); an incomplete one keeps them. Announcements too old to be live are dropped.
+ * replaces the one kept, never an older one. A read that doesn't bring an address (complete or
+ * not) forgets nothing: one relay finishing its read is enough to call it complete, and another
+ * may still send the older copy. Kept until too old to be live; announcements dated further in
+ * the future than the clock allows never enter it, so they can't stand over a correct one.
+ *
+ * At most MAX_KNOWN addresses: past that, ones that could be shown are kept before hidden ones
+ * (ended, or marked for adults), newest first in each.
  */
-export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { complete, now }: { complete: boolean; now: number }): Map<string, Event> {
-  const next = new Map<string, Event>(complete ? [] : known);
-  for (const e of newestByAddress(events, verify)) {
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now }: { now: number }): Map<string, Event> {
+  const next = new Map<string, Event>(known);
+  const inTime = events.filter((e) => typeof e.created_at === 'number' && e.created_at <= now + FUTURE_SLACK_S);
+  for (const e of newestByAddress(inTime, verify)) {
     const key = addressKey(e)!;
-    const kept = known.get(key);
+    const kept = next.get(key);
     next.set(key, kept && newestFirst(kept, e) < 0 ? kept : e);
   }
   const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
-  for (const [key, e] of next) if (e.created_at < oldest) next.delete(key);
+  for (const [key, e] of next) if (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S) next.delete(key);
   if (next.size <= MAX_KNOWN) return next;
-  return new Map([...next].sort(([, a], [, b]) => newestFirst(a, b)).slice(0, MAX_KNOWN));
+  const shown = (e: Event) => parseLiveEvent(e, now, { hideAdult: true }) !== null;
+  const ranked = [...next].map(([key, e]) => ({ key, e, shown: shown(e) }))
+    .sort((a, b) => Number(b.shown) - Number(a.shown) || newestFirst(a.e, b.e));
+  return new Map(ranked.slice(0, MAX_KNOWN).map(({ key, e }) => [key, e]));
 }
 
 /** Still live by the clock (a list kept from an earlier read is checked again with this). */

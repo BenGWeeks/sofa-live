@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
 
 import { LiveApp, PairingChanged } from '../src/lib/app.svelte.ts';
-import { ACCOUNT_KEY, type Account } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, pairingId, type Account } from '../src/lib/nostr/account.ts';
+import { SETTINGS_KEY } from '../src/lib/settings.ts';
+import { liveEvent } from './fixtures.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
 import { FakeReader, followsEvent, NOW, person } from './fixtures.ts';
@@ -71,7 +73,7 @@ describe('the account across windows', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     // The other window signs out; this one hears of it.
-    expect(other.app.signOut()).toBe(true);
+    expect(other.app.signOut()).toBe('signed-out');
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     expect(tv.app.account).toBeNull();
@@ -145,14 +147,127 @@ describe('signing out', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     store.refuseRemove(true);
-    expect(tv.app.signOut()).toBe(false);
+    expect(tv.app.signOut()).toBe('not-forgotten');
     // Still stored, so still shown as signed in (a restart would be); signing was stopped anyway.
     expect(store.m.has(ACCOUNT_KEY)).toBe(true);
     expect(tv.app.account?.pubkey).toBe(me.pk);
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     store.refuseRemove(false);
-    expect(tv.app.signOut()).toBe(true);
+    expect(tv.app.signOut()).toBe('signed-out');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
     expect(tv.app.account).toBeNull();
+  });
+});
+
+describe('review of d5ab9af: stale writes never undo a sign-out', () => {
+  it('the reviewer’s replay: B confirms an "Allow posting" left open after A signed out; nothing is written back', async () => {
+    const store = shared({ ...mine, approvedAt: null });
+    const a = windowOf(store), b = windowOf(store);
+    await a.app.start();
+    await b.app.start();
+    const pairing = b.app.pairing; // B's "Allow posting" was opened for this
+    expect(a.app.signOut()).toBe('signed-out');
+    // B hasn't heard yet (no storage event), and the person confirms.
+    expect(b.app.approve(pairing)).toBe(false);
+    expect(store.m.has(ACCOUNT_KEY)).toBe(false);
+    expect(b.app.account).toBeNull();
+    a.app.reconcileAccount();
+    expect(a.app.account).toBeNull();
+    expect(a.app.approved).toBe(false);
+  });
+
+  it('approval writes only the approval, into what is stored now', async () => {
+    const store = shared({ ...mine, approvedAt: null });
+    const b = windowOf(store);
+    await b.app.start();
+    const pairing = b.app.pairing;
+    // Another pairing stored meanwhile (signed in as someone else elsewhere): refused, left alone.
+    store.m.set(ACCOUNT_KEY, JSON.stringify(theirs));
+    expect(b.app.approve(pairing)).toBe(false);
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual(theirs);
+    // The same pairing: only approvedAt changes in what is stored.
+    store.m.set(ACCOUNT_KEY, JSON.stringify({ ...mine, approvedAt: null }));
+    b.app.reconcileAccount();
+    expect(b.app.approve(b.app.pairing)).toBe(true);
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual({ ...mine, approvedAt: NOW });
+  });
+
+  it('approval changes nothing else in what is stored, even if this window holds an older copy of it', async () => {
+    const store = shared({ ...mine, approvedAt: null });
+    const b = windowOf(store);
+    await b.app.start();
+    // The same pairing, stored again elsewhere with other relays; this window still has the old copy.
+    const newer = { ...mine, approvedAt: null, session: { ...SESSION, bunker: { ...SESSION.bunker, relays: ['wss://relay2.example.org'] } } };
+    store.m.set(ACCOUNT_KEY, JSON.stringify(newer));
+    expect(b.app.approve(b.app.pairing)).toBe(true);
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual({ ...newer, approvedAt: NOW });
+  });
+
+  it('signing reads what is stored before and after the phone: a sign-out elsewhere (with no event) stops it', async () => {
+    const store = shared(mine);
+    const b = windowOf(store);
+    await b.app.start();
+    const pairing = b.app.pairing;
+    store.m.delete(ACCOUNT_KEY); // signed out elsewhere; B has heard nothing
+    await expect(b.app.sign(chat(), pairing)).rejects.toBeInstanceOf(PairingChanged);
+    expect(b.asked).toEqual([]);
+    // Signed in again (same pairing) and asked; signed out while the phone is answering.
+    store.m.set(ACCOUNT_KEY, JSON.stringify(mine));
+    b.app.reconcileAccount();
+    const pending = b.app.sign(chat(), b.app.pairing);
+    await vi.waitFor(() => expect(b.asked).toHaveLength(1));
+    store.m.delete(ACCOUNT_KEY);
+    b.answer();
+    await expect(pending).rejects.toBeInstanceOf(PairingChanged);
+  });
+
+  it('a sign-out confirmed for one pairing does nothing once another is stored', async () => {
+    const store = shared(mine);
+    const tv = windowOf(store);
+    await tv.app.start();
+    const pairing = tv.app.pairing;
+    store.m.set(ACCOUNT_KEY, JSON.stringify(theirs));
+    expect(tv.app.signOut(pairing)).toBe('changed');
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual(theirs);
+    expect(tv.app.account?.pubkey).toBe(other.pk);
+  });
+
+  it('a sign-in this TV can’t save is not shown: whoever is stored stays', async () => {
+    const store = shared(mine);
+    const tv = windowOf(store);
+    await tv.app.start();
+    store.storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    expect(tv.app.signIn({ pubkey: other.pk, session: theirs.session! })).toBe(false);
+    expect(tv.app.account?.pubkey).toBe(me.pk);
+    expect(JSON.parse(store.m.get(ACCOUNT_KEY)!).pubkey).toBe(me.pk);
+  });
+
+  it('each pairing has its own id: the same person, paired again in the same second, is another pairing', () => {
+    const again: Account = { ...mine, session: { ...SESSION, clientSecret: 'e'.repeat(64) } };
+    expect(pairingId(mine)).not.toBe(pairingId(again));
+    expect(pairingId({ ...mine })).toBe(pairingId(mine));
+    expect(pairingId(mine).startsWith(`${me.pk}:`)).toBe(true);
+  });
+});
+
+describe('review of d5ab9af: Hide adult streams across windows', () => {
+  it('switched on in one window: the other follows on the storage event, and on coming back', async () => {
+    const store = shared(null);
+    store.m.set(SETTINGS_KEY, JSON.stringify({ hideAdult: false }));
+    const reader = new FakeReader([liveEvent(friend, { d: 'x', topics: ['nsfw'], streaming: 'https://tv.example.org/x.m3u8' })]);
+    const make = () => { const w = new LiveApp({ reader, storage: store.storage, now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent }); apps.push(w); return w; };
+    const one = make(), two = make();
+    await one.start();
+    await two.start();
+    unwatch.push(two.watchAccount(window));
+    expect(two.visible).toHaveLength(1);
+    one.setHideAdult(true);
+    window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_KEY }));
+    expect(two.settings.hideAdult).toBe(true);
+    expect(two.visible).toHaveLength(0);
+    // Off again in the first, missed by the second until it is shown again.
+    one.setHideAdult(false);
+    window.dispatchEvent(new Event('focus'));
+    expect(two.visible).toHaveLength(1);
   });
 });

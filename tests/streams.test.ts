@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient, streamsOf, updateLatest } from '../src/lib/live/streams.ts';
+import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient, streamsOf, updateLatest, MAX_KNOWN } from '../src/lib/live/streams.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { forged, liveEvent, NOW, person, type Person } from './fixtures.ts';
 
@@ -301,16 +301,45 @@ describe('review of da9f297: copies and hosts', () => {
   it('newest per address is kept from read to read, whatever its status', () => {
     const live = liveEvent(alice, { d: 'k', at: NOW - 600 });
     const ended = liveEvent(alice, { d: 'k', at: NOW - 60, status: 'ended' });
-    let known = updateLatest(new Map(), [ended], signedEvent, { complete: true, now: NOW });
-    known = updateLatest(known, [live], signedEvent, { complete: false, now: NOW });
+    let known = updateLatest(new Map(), [ended], signedEvent, { now: NOW });
+    known = updateLatest(known, [live], signedEvent, { now: NOW });
     expect([...known.values()]).toEqual([ended]);
-    known = updateLatest(known, [live], signedEvent, { complete: true, now: NOW });
+    known = updateLatest(known, [live], signedEvent, { now: NOW });
     expect([...known.values()]).toEqual([ended]);
     expect(streamsOf(known.values(), NOW)).toEqual([]);
-    // A complete read without the address forgets it; an incomplete one keeps it.
-    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW }).size).toBe(1);
-    expect(updateLatest(known, [], signedEvent, { complete: true, now: NOW }).size).toBe(0);
+    // A read without the address, complete or not, forgets nothing.
+    expect(updateLatest(known, [], signedEvent, { now: NOW }).size).toBe(1);
     // Too old to be live: dropped.
-    expect(updateLatest(known, [], signedEvent, { complete: false, now: NOW + 3 * 86_400 }).size).toBe(0);
+    expect(updateLatest(known, [], signedEvent, { now: NOW + 3 * 86_400 }).size).toBe(0);
+  });
+});
+
+describe('review of d5ab9af: the kept announcements', () => {
+  it('one dated further ahead than the clock allows never enters, so it can’t stand over correct ones (a broadcaster’s clock, corrected)', () => {
+    const ahead = liveEvent(alice, { d: 'f', at: NOW + 86_400, title: 'Wrong clock' });
+    let known = updateLatest(new Map(), [ahead], signedEvent, { now: NOW });
+    expect(known.size).toBe(0);
+    const fixed = liveEvent(alice, { d: 'f', at: NOW - 60, title: 'Clock fixed' });
+    known = updateLatest(known, [ahead, fixed], signedEvent, { now: NOW });
+    expect(streamsOf(known.values(), NOW).map((s) => s.title)).toEqual(['Clock fixed']);
+    known = updateLatest(known, [ahead, liveEvent(alice, { d: 'f', at: NOW + 10, title: 'Later' })], signedEvent, { now: NOW + 20 });
+    expect(streamsOf(known.values(), NOW + 20).map((s) => s.title)).toEqual(['Later']);
+    // Within the five minutes allowed: counts.
+    expect(updateLatest(new Map(), [liveEvent(bob, { d: 'g', at: NOW + 200 })], signedEvent, { now: NOW }).size).toBe(1);
+    expect(collectLiveStreams([ahead, fixed], NOW, signedEvent).map((s) => s.title)).toEqual(['Clock fixed']);
+  });
+
+  it('past MAX_KNOWN, ones that could be shown are kept before hidden ones (ended, marked for adults)', () => {
+    const family = liveEvent(alice, { d: 'family', at: NOW - 600 });
+    // Copies of two signed ones with other d tags (not re-signed: this check takes any, to stay quick).
+    const ended = liveEvent(bob, { at: NOW - 60, status: 'ended' }), adult = liveEvent(bob, { at: NOW - 60, topics: ['nsfw'] });
+    const hidden = Array.from({ length: MAX_KNOWN }, (_, i) => {
+      const base = i % 2 ? ended : adult;
+      return { ...base, id: i.toString(16).padStart(64, '0'), tags: base.tags.map((t) => (t[0] === 'd' ? ['d', `h${i}`] : t)) };
+    });
+    const known = updateLatest(new Map(), [family, ...hidden], () => true, { now: NOW });
+    expect(known.size).toBe(MAX_KNOWN);
+    expect(known.has(`${alice.pk}:family`)).toBe(true);
+    expect(streamsOf(known.values(), NOW).map((s) => s.pubkey)).toEqual([alice.pk]);
   });
 });

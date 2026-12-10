@@ -48,8 +48,9 @@
   $effect(() => {
     const target = address, signer = zapSigner;
     if (!ZAPS || !signer) return;
+    // Closing the chat stops the zappers' name lookups too.
     const names = new AbortController();
-    return app.reader.subscribe(app.relays, zapFilters(target), {
+    const close = app.reader.subscribe(app.relays, zapFilters(target), {
       onEvent: (event) => {
         const z = parseZapReceipt(event, { address: target, host, nostrPubkey: signer, verify: app.verify });
         if (!z) return;
@@ -58,6 +59,7 @@
         void tick().then(() => list?.scrollTo({ top: list.scrollHeight }));
       },
     }, { maxEventsPerRelay: 500, maxChars: 4_000_000 });
+    return () => { close(); names.abort(); };
   });
 </script>
 
