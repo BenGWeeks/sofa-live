@@ -26,6 +26,9 @@ only. Nothing is posted, zapped or reacted to from the TV.
     Stop leave the player, and an error (or an open dialog) keeps them on screen until it is
     dealt with.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
+  - It goes by each stream's newest announcement: it plays the newest playlist (restarting only
+    if that changes), Up and Down skip streams that have ended or aged out since, and if the one
+    playing ends or can't be played any more, it goes back to Home and says so.
 - **Chat:** the player's Chat button shows the stream's live chat beside it, read-only in this
   version (see Posting and zaps).
 - **Sign in (optional):** top right. Scan a `nostrconnect://` QR code with your phone's signer

@@ -1,6 +1,8 @@
 <script lang="ts" module>
   /** How long the overlay stays after a key. */
   export const OVERLAY_MS = 4000;
+  /** How often the player's clock moves on (so a stream ageing out leaves Up and Down, and the hint). */
+  export const CLOCK_MS = 5000;
 </script>
 
 <script lang="ts">
@@ -35,9 +37,19 @@
   let { row, streamKey, onkeys }: { row: Row['id']; streamKey: string; onkeys: (handler: ((e: KeyboardEvent) => boolean) | null) => void } = $props();
 
   const player = app.player;
-  // The row as it was when the player opened: Up and Down go along it, even if Home changes.
+  // The row's order as it was when the player opened: Up and Down go along it, even if Home changes.
   const list: LiveStream[] = untrack(() => [...app.rowStreams(row)]);
-  const stream = $derived(list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
+  // The time the player judges freshness by: moves on every CLOCK_MS, and at each Up or Down.
+  let clock = $state(untrack(() => app.now()));
+  $effect(() => {
+    const every = setInterval(() => { clock = app.now(); }, CLOCK_MS);
+    return () => clearInterval(every);
+  });
+  // Everything about a stream comes from its newest kept announcement (app.current): what plays,
+  // whether it may, and where Up and Down go.
+  const current = $derived(app.current(streamKey, clock));
+  // Its details as now announced (else, while leaving, as the row had them).
+  const stream = $derived(current.playable ?? list.find((s) => s.key === streamKey) ?? app.visible.find((s) => s.key === streamKey) ?? null);
   const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
   const host = $derived(stream ? displayName(stream.host, profile) : '');
   // A named host who never confirmed it: the one who announced it is shown, as that.
@@ -65,10 +77,14 @@
     if (playButton && document.activeElement !== playButton) focusEl(playButton);
   }
 
+  // Played: the newest announcement's playlist, restarted only when that URL changes, and never
+  // while it is hidden here (the player is leaving it, below).
+  const url = $derived(current.playable?.streamUrl ?? null);
+  const hidden = $derived(app.settings.hideAdult && current.adult);
   $effect(() => {
-    const url = stream?.streamUrl;
-    if (!url) return;
-    untrack(() => player.play(url));
+    if (!url || hidden) return;
+    const playing = url;
+    untrack(() => player.play(playing));
   });
 
   /**
@@ -76,33 +92,43 @@
    * newest announcement has it now, so one that has ended or been marked for adults since (with
    * the family filter on) is skipped.
    */
-  function tunable(): LiveStream[] {
+  function tunable(now: number): LiveStream[] {
     return list.filter((s) => {
       if (s.key === streamKey) return true;
-      const now = app.liveNow(s.key);
-      return now !== null && !(app.settings.hideAdult && now.adult);
+      const c = app.current(s.key, now);
+      return c.stream !== null && !(app.settings.hideAdult && c.adult);
     });
   }
-  const tunableNow = $derived(tunable());
+  // The same list for the keys and the hint, so they always agree.
+  const tunableNow = $derived(tunable(clock));
 
   function go(step: -1 | 1) {
-    const along = tunable();
+    clock = app.now();
+    const along = tunableNow;
     if (along.length < 2) return;
     const i = Math.max(0, along.findIndex((s) => s.key === streamKey));
     const next = along[(i + step + along.length) % along.length]!;
     app.router.replace({ name: 'player', row, key: next.key });
   }
 
-  // The family filter on (turned on here or in another window, or the stream newly marked for
-  // adults) while an adult stream plays: stop it now and go Home, closing any dialog on the way.
-  const adultNow = $derived(app.liveNow(streamKey)?.adult ?? stream?.adult ?? false);
+  // Leave, stopping it now and going Home (closing any dialog on the way), if its newest
+  // announcement is marked for adults while they are hidden here (turned on here or in another
+  // window, or newly marked, even on an announcement with no playable URL), or if it can't be
+  // played any more (ended, or no usable playlist).
+  const leaveBecause = $derived(
+    hidden ? 'Adult streams are hidden on this TV now'
+    : current.playable ? null
+    : current.ended ? 'This stream has ended'
+    : 'This stream can’t be played any more',
+  );
   let leaving = false;
   $effect(() => {
-    if (leaving || !app.settings.hideAdult || !adultNow) return;
+    const why = leaveBecause;
+    if (leaving || !why) return;
     leaving = true;
     untrack(() => {
       player.stop();
-      app.toast('Adult streams are hidden on this TV now');
+      app.toast(why);
       app.router.home();
     });
   });

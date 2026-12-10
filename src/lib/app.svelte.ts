@@ -14,7 +14,7 @@ import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
 import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
-import { buildRows, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, parseLiveEvent, streamsOf, updateLatest, type LiveStream, type Row } from './live/streams.ts';
+import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
 import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
@@ -64,6 +64,8 @@ const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), 
 export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
 
 /** Signing in, when this TV's storage wouldn't keep it. */
+/** See LiveApp.current. */
+export interface Current { stream: LiveStream | null; playable: LiveStream | null; adult: boolean; ended: boolean }
 export type ApproveResult = 'approved' | 'changed' | 'not-saved';
 /** Tell the viewer how "Allow posting" went; true if it was allowed. */
 export function sayHowApprovalWent(result: ApproveResult): boolean {
@@ -134,6 +136,8 @@ export class LiveApp {
   #refreshing: Promise<void> | null = null;
   /** The newest signed announcement for each address, from read to read (see updateLatest). */
   #latest = $state.raw(new Map<string, Event>());
+  /** What each kept announcement says, by event id: worked out (host proof checked) once, as it is kept. */
+  #described = new Map<string, Described>();
   #toastId = 0;
   #phone: PhoneSigner;
   #publish: Publisher;
@@ -212,7 +216,7 @@ export class LiveApp {
       // The newest announcement per address wins, whichever read brought it: an older copy can't
       // bring back a stream that has ended or was marked for adults since. Nothing is dropped
       // for not being sent (but it must still be live by the clock).
-      this.#latest = updateLatest(this.#latest, events, this.verify, { now: at, hideAdult: this.settings.hideAdult });
+      this.#keep(updateLatest(this.#latest, events, this.verify, { now: at, hideAdult: this.settings.hideAdult, describe: this.#describe }));
       this.#showLatest(at);
       if (complete) this.confirmed = true;
       this.partial = !complete;
@@ -483,7 +487,7 @@ export class LiveApp {
   /** The kept announcements ranked again with the current setting (see updateLatest), then shown. */
   #rerank(): void {
     const now = this.now();
-    this.#latest = updateLatest(this.#latest, [], this.verify, { now, hideAdult: this.settings.hideAdult });
+    this.#keep(updateLatest(this.#latest, [], this.verify, { now, hideAdult: this.settings.hideAdult, describe: this.#describe }));
     this.#showLatest(now);
   }
 
@@ -492,7 +496,22 @@ export class LiveApp {
    * while hiding them) are left out before the cut to MAX_STREAMS, so they never take a place.
    */
   #showLatest(now: number): void {
-    this.streams = streamsOf(this.#latest.values(), now, { hideAdult: this.settings.hideAdult });
+    this.streams = streamsOf(this.#latest.values(), now, { hideAdult: this.settings.hideAdult }, this.#describe);
+  }
+
+  /** What an announcement says (kept per event id while it is kept: see #keep). */
+  #describe = (e: Event): Described => {
+    let d = this.#described.get(e.id);
+    if (!d) { d = describeLiveEvent(e); this.#described.set(e.id, d); }
+    return d;
+  };
+
+  /** The kept announcements, from now on: each described as it comes in, the ones gone forgotten. */
+  #keep(next: Map<string, Event>): void {
+    const described = new Map<string, Described>();
+    for (const e of next.values()) described.set(e.id, this.#describe(e));
+    this.#described = described;
+    this.#latest = next;
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -503,12 +522,17 @@ export class LiveApp {
 
   /** The streams of a Home row (the player goes along it). */
   /**
-   * The stream at an address as its newest announcement has it now, whatever this TV's family
-   * setting (its `adult` says if it is marked): null if it ended, aged out or is not kept.
+   * An address as its newest kept announcement has it at `now` (the one source of truth for the
+   * player): `stream`, if it is live, playable and fresh, whatever this TV's family setting;
+   * `playable`, the same but whatever the clock; `adult`, its newest mark for adults, even on
+   * an announcement with no playable URL; `ended`, if it says so. Nothing kept: all empty.
+   * Cheap: the announcement was described (and its host proof checked) when it was kept.
    */
-  liveNow(key: string): LiveStream | null {
+  current(key: string, now: number = this.now()): Current {
     const e = this.#latest.get(key);
-    return e ? parseLiveEvent(e, this.now(), { hideAdult: false }) : null;
+    if (!e) return { stream: null, playable: null, adult: false, ended: false };
+    const d = this.#describe(e);
+    return { stream: liveAt(d, now, { hideAdult: false }), playable: d.stream, adult: d.adult, ended: d.ended };
   }
 
   rowStreams(id: Row['id']): LiveStream[] {

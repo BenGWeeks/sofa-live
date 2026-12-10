@@ -195,42 +195,69 @@ export function isFresh(updatedAt: number, starts: number | null, now: number): 
   return longRunning && updatedAt >= now - LONG_RUNNING_FRESH_S;
 }
 
+/** An announcement's own facts, whatever the clock or this TV's settings. */
+export interface Described {
+  /** Live and playable by its own say (status live, a usable playlist), not yet checked against the clock. */
+  stream: LiveStream | null;
+  /** Marked for adults, even when it has no playable URL or is not live. */
+  adult: boolean;
+  /** Its status says it has ended. */
+  ended: boolean;
+}
+
 /**
- * One announcement as a stream to show, or null if it is not one (see the rules above; the
- * signature and the dedupe are collectLiveStreams').
+ * What an announcement says, apart from the clock: worked out once per announcement (its host
+ * proof is a signature check), so callers can keep it (see the app's kept announcements).
  */
-export function parseLiveEvent(event: Event, now: number, { hideAdult = true }: CollectOptions = {}): LiveStream | null {
-  if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return null;
-  const d = tagValue(event, 'd');
-  if (d === undefined || d.length > MAX_D) return null;
-  if ((tagValue(event, 'status') ?? '').trim().toLowerCase() !== 'live') return null;
-  const starts = seconds(tagValue(event, 'starts'));
-  if (!isFresh(event.created_at, starts, now)) return null;
-  const streamUrl = streamUrlOf(event.tags);
-  if (!streamUrl) return null;
+export function describeLiveEvent(event: Event): Described {
   const adult = markedAdult(event);
-  if (adult && hideAdult) return null;
+  const status = (tagValue(event, 'status') ?? '').trim().toLowerCase();
+  const none = { stream: null, adult, ended: status === 'ended' };
+  if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return none;
+  const d = tagValue(event, 'd');
+  if (d === undefined || d.length > MAX_D) return none;
+  if (status !== 'live') return none;
+  const streamUrl = streamUrlOf(event.tags);
+  if (!streamUrl) return none;
   const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
   const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
   const proven = hostProven(event, address);
   return {
-    key: `${event.pubkey}:${d}`,
-    address,
-    pubkey: event.pubkey,
-    // A host who never agreed (no valid proof) is not shown as the host: the author is.
-    host: proven ? hostOf(event) : event.pubkey,
-    hostProven: proven,
-    title,
-    summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
-    image: publicHttpsUrl(tagValue(event, 'image')),
-    streamUrl,
-    viewers: count(tagValue(event, 'current_participants')),
-    topics: topicTags(event.tags),
-    radioTagged: radioTagged(event),
-    starts,
-    updatedAt: event.created_at,
-    adult,
+    ...none,
+    stream: {
+      key: `${event.pubkey}:${d}`,
+      address,
+      pubkey: event.pubkey,
+      // A host who never agreed (no valid proof) is not shown as the host: the author is.
+      host: proven ? hostOf(event) : event.pubkey,
+      hostProven: proven,
+      title,
+      summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
+      image: publicHttpsUrl(tagValue(event, 'image')),
+      streamUrl,
+      viewers: count(tagValue(event, 'current_participants')),
+      topics: topicTags(event.tags),
+      radioTagged: radioTagged(event),
+      starts: seconds(tagValue(event, 'starts')),
+      updatedAt: event.created_at,
+      adult,
+    },
   };
+}
+
+/** A described announcement as a stream to show now, or null: fresh by the clock, and not hidden. */
+export function liveAt(described: Described, now: number, { hideAdult = true }: CollectOptions = {}): LiveStream | null {
+  const s = described.stream;
+  if (!s || !isFresh(s.updatedAt, s.starts, now)) return null;
+  return s.adult && hideAdult ? null : s;
+}
+
+/**
+ * One announcement as a stream to show, or null if it is not one (see the rules above; the
+ * signature and the dedupe are collectLiveStreams').
+ */
+export function parseLiveEvent(event: Event, now: number, options: CollectOptions = {}): LiveStream | null {
+  return liveAt(describeLiveEvent(event), now, options);
 }
 
 /** Newer first; on a tie, the lower id (as NIP-01 says for replaceable events). */
@@ -292,10 +319,10 @@ export function collectLiveStreams(events: Event[], now: number, verify: (e: Eve
  * Hidden ones (marked for adults, when hiding them) are left out before the MAX_STREAMS cut, so
  * they never take a family stream's place.
  */
-export function streamsOf(latest: Iterable<Event>, now: number, options: CollectOptions = {}): LiveStream[] {
+export function streamsOf(latest: Iterable<Event>, now: number, options: CollectOptions = {}, describe: (e: Event) => Described = describeLiveEvent): LiveStream[] {
   const streams: LiveStream[] = [];
   for (const e of latest) {
-    const s = parseLiveEvent(e, now, options);
+    const s = liveAt(describe(e), now, options);
     if (s) streams.push(s);
   }
   return streams.sort(byViewers).slice(0, MAX_STREAMS);
@@ -319,7 +346,7 @@ export const MAX_KNOWN = 2000;
  * (an "ended", say) for an address is never dropped for older ones, and the streams on screen
  * are never pushed out by a flood of hidden ones.
  */
-export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult }: { now: number; hideAdult: boolean }): Map<string, Event> {
+export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[], verify: (e: Event) => boolean, { now, hideAdult, describe = describeLiveEvent }: { now: number; hideAdult: boolean; describe?: (e: Event) => Described }): Map<string, Event> {
   const next = new Map<string, Event>(known);
   const inTime = events.filter((e) => typeof e.created_at === 'number' && e.created_at <= now + FUTURE_SLACK_S);
   for (const e of newestByAddress(inTime, verify)) {
@@ -330,7 +357,7 @@ export function updateLatest(known: ReadonlyMap<string, Event>, events: Event[],
   const oldest = now - Math.max(FRESH_S, LONG_RUNNING_FRESH_S) - 3600;
   for (const [key, e] of next) if (e.created_at < oldest || e.created_at > now + FUTURE_SLACK_S) next.delete(key);
   if (next.size <= MAX_KNOWN) return next;
-  const onHome = new Set(streamsOf(next.values(), now, { hideAdult }).map((s) => s.key));
+  const onHome = new Set(streamsOf(next.values(), now, { hideAdult }, describe).map((s) => s.key));
   const ranked = [...next].map(([key, e]) => ({ key, e, onHome: onHome.has(key) }))
     .sort((a, b) => Number(b.onHome) - Number(a.onHome) || newestFirst(a.e, b.e));
   return new Map(ranked.slice(0, MAX_KNOWN).map(({ key, e }) => [key, e]));

@@ -56,6 +56,16 @@ export class Router {
   #baseTitle = 'Sofa Live';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #afterClose: (() => void) | null = null;
+  /** Set while home()'s step back through history is on its way; what is asked meanwhile waits for it. */
+  #settling = false;
+  #waiting: (() => void)[] = [];
+
+  /** True, and `action` kept for later, while home()'s step back is on its way. */
+  #later(action: () => void): boolean {
+    if (!this.#settling) return false;
+    this.#waiting.push(action);
+    return true;
+  }
 
   start(win: Window = window): void {
     win.history.replaceState({ [GUARD]: true }, '');
@@ -69,6 +79,7 @@ export class Router {
   }
 
   push(screen: Screen): void {
+    if (this.#later(() => this.push(screen))) return;
     this.dialogs = [];
     this.#remember();
     this.stack.push({ screen });
@@ -78,10 +89,12 @@ export class Router {
 
   /** Change the top screen in place (the player moving to the next stream): no new history entry. */
   replace(screen: Screen): void {
+    if (this.#later(() => this.replace(screen))) return;
     this.stack[this.stack.length - 1] = { ...this.current, screen };
   }
 
   openDialog(dialog: Dialog): void {
+    if (this.#later(() => this.openDialog(dialog))) return;
     this.dialogs.push({ dialog, returnFocus: document.activeElement as HTMLElement | null });
     history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
   }
@@ -89,17 +102,20 @@ export class Router {
   /** Close the top dialog (as Back would); `after` runs once it has gone and the focus is back. */
   /** Close the dialog at `index` and every one above it. */
   closeDialogsFrom(index: number): void {
+    if (this.#later(() => this.closeDialogsFrom(index))) return;
     const n = this.dialogs.length - index;
     if (n > 0) history.go(-n);
   }
 
   closeDialog(after?: () => void): void {
+    if (this.#later(() => this.closeDialog(after))) return;
     if (!this.dialogs.length) { after?.(); return; }
     this.#afterClose = after ?? null;
     history.back();
   }
 
   back(): void {
+    if (this.#later(() => this.back())) return;
     history.back();
   }
 
@@ -108,14 +124,24 @@ export class Router {
    * back past every entry at once, so no dialog's entry can take the step instead.
    */
   home(): void {
+    if (this.#later(() => this.home())) return;
     const steps = this.stack.length - 1 + this.dialogs.length;
     this.#afterClose = null;
     this.dialogs = [];
     if (this.stack.length > 1) this.#popTo(1);
-    if (steps > 0) history.go(-steps);
+    if (steps > 0) { this.#settling = true; history.go(-steps); }
   }
 
   #onPop(state: Record<string, unknown> | null, win: Window): void {
+    if (this.#settling) {
+      // home()'s step back has landed (the screens already show Home): now what waited.
+      this.#settling = false;
+      if (!state?.[GUARD]) {
+        for (const action of this.#waiting.splice(0)) action();
+        return;
+      }
+      this.#waiting = [];
+    }
     if (state?.[GUARD]) {
       win.history.pushState({ depth: 1, dialogs: 0 }, '');
       this.dialogs = [];

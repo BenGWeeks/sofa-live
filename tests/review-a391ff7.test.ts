@@ -4,6 +4,10 @@
  * build has it, to have "Allow posting"; nothing is posted. The phone's answer is a fake.
  */
 import { flushSync, mount, unmount } from 'svelte';
+import type { Event } from 'nostr-tools/pure';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
@@ -26,6 +30,8 @@ import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { SETTINGS_KEY } from '../src/lib/settings.ts';
 import { HOME_MARKER } from '../src/lib/nav/router.svelte.ts';
 import App from '../src/ui/App.svelte';
+import { CLOCK_MS } from '../src/ui/screens/Player.svelte';
+import { FRESH_S } from '../src/lib/live/streams.ts';
 import { FakeHls, fakeFactory } from './fake-hls.ts';
 import { FakeReader, liveEvent, NOW, person } from './fixtures.ts';
 
@@ -34,6 +40,7 @@ const phoneOwner = person().pk;
 const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
 const ADULT_URL = 'https://tv.example.org/adult.m3u8';
 const CHESS_URL = 'https://tv.example.org/b.m3u8';
+const GOAT_URL = 'https://tv.example.org/a.m3u8';
 
 let app: LiveApp;
 let reader: FakeReader;
@@ -41,7 +48,9 @@ let component: Record<string, unknown> | null = null;
 let store: Map<string, string>;
 let refuseWrites = false;
 
-async function start({ hideAdult, account = null }: { hideAdult?: boolean; account?: object | null } = {}) {
+let clockNow = NOW;
+
+async function start({ hideAdult, account = null, chessAt = NOW - 60, events }: { hideAdult?: boolean; account?: object | null; chessAt?: number; events?: Event[] } = {}) {
   store = new Map();
   if (hideAdult !== undefined) store.set(SETTINGS_KEY, JSON.stringify({ hideAdult }));
   if (account) store.set(ACCOUNT_KEY, JSON.stringify(account));
@@ -51,12 +60,12 @@ async function start({ hideAdult, account = null }: { hideAdult?: boolean; accou
     removeItem: (k: string) => void store.delete(k),
   };
   app = resetApp({
-    reader: reader = new FakeReader([
-      liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
+    reader: reader = new FakeReader(events ?? [
+      liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, streaming: GOAT_URL }),
       liveEvent(late, { d: 'x', title: 'Late show', viewers: 25, topics: ['nsfw'], streaming: ADULT_URL }),
-      liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, streaming: CHESS_URL }),
+      liveEvent(chess, { d: 'b', title: 'Chess', viewers: 20, streaming: CHESS_URL, at: chessAt }),
     ]),
-    storage, now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
+    storage, now: () => clockNow, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
@@ -90,9 +99,12 @@ beforeEach(() => {
   HTMLMediaElement.prototype.load = () => undefined;
   history.replaceState(null, '');
   refuseWrites = false;
+  clockNow = NOW;
+  document.title = 'Sofa Live';
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (component) unmount(component);
   component = null;
   app?.stop();
@@ -241,5 +253,129 @@ describe('review of c7f63ab: the player goes by the newest announcements', () =>
     // History is back at Home's own entry: one Back from Home asks Sofa for its home screen.
     history.back();
     await vi.waitFor(() => expect(document.title.startsWith(HOME_MARKER)).toBe(true));
+  });
+});
+
+describe('review of 1db9949: one source of truth for the player', () => {
+  const hint = () => document.querySelector('.hint');
+  const sources = () => FakeHls.made.map((h) => h.source);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); flushSync(); };
+
+  it('the reverse URL case: Late show re-announced family-safe on a new playlist; Channel Down plays the new URL, never the old adult one', async () => {
+    await start({ hideAdult: false });
+    await openPlayer(`${goat.pk}:a`);
+    hiddenElsewhere();
+    const SAFE_URL = 'https://tv.example.org/late-safe.m3u8';
+    reader.events = [...reader.events, liveEvent(late, { d: 'x', title: 'Late show', viewers: 25, streaming: SAFE_URL, at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    key('ArrowDown');
+    await vi.waitFor(() => expect(screen()).toMatchObject({ name: 'player', key: `${late.pk}:x` }));
+    await vi.waitFor(() => expect(sources()).toContain(SAFE_URL));
+    expect(sources()).not.toContain(ADULT_URL);
+  });
+
+  it('the playing stream re-announced on a new playlist: playback moves to it, and a refresh with the same URL doesn’t restart it', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    expect(sources()).toEqual([GOAT_URL]);
+    await app.refresh();
+    flushSync();
+    expect(sources()).toEqual([GOAT_URL]);
+    const MOVED = 'https://tv.example.org/a2.m3u8';
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', title: 'Goat cam', viewers: 30, streaming: MOVED, at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    expect(sources()).toEqual([GOAT_URL, MOVED]);
+  });
+
+  it('the RTMP + nsfw case: the playing stream re-announced for adults with no playable URL; with hiding on, the player stops it and leaves', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', title: 'Goat cam', topics: ['nsfw'], streaming: 'rtmp://tv.example.org/live/a', at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(toasts()).toContain('Adult streams are hidden on this TV now');
+    expect(FakeHls.made.every((h) => h.destroyed)).toBe(true);
+  });
+
+  it('the playing stream ended: the player says so and leaves', async () => {
+    await start();
+    await openPlayer(`${goat.pk}:a`);
+    reader.events = [...reader.events, liveEvent(goat, { d: 'a', status: 'ended', at: NOW - 30 })];
+    await app.refresh();
+    flushSync();
+    expect(screen().name).toBe('home');
+    expect(toasts()).toContain('This stream has ended');
+  });
+
+  it('the age-out hint: Chess ages out by one second while Goat cam plays; the hint goes with the next tick, and the keys agree', async () => {
+    await start({ chessAt: NOW - FRESH_S + 10 });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await openPlayer(`${goat.pk}:a`);
+    expect(hint()).toBeTruthy();
+    clockNow = NOW + 11;
+    vi.advanceTimersByTime(CLOCK_MS);
+    flushSync();
+    expect(hint()).toBeNull();
+    key('ArrowDown');
+    await settle();
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(sources()).not.toContain(CHESS_URL);
+  });
+
+  it('aged out between ticks: a key press reads the clock afresh, so it stays put and the hint goes with it', async () => {
+    await start({ chessAt: NOW - FRESH_S + 10 });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await openPlayer(`${goat.pk}:a`);
+    clockNow = NOW + 11; // no tick yet
+    key('ArrowDown');
+    await settle();
+    expect(screen()).toMatchObject({ name: 'player', key: `${goat.pk}:a` });
+    expect(hint()).toBeNull();
+  });
+
+  it('Channel Down stays quick with 80 proven hosts: no signature is checked on a key press', async () => {
+    const svc = person();
+    const proof = (host: ReturnType<typeof person>, address: string) => bytesToHex(schnorr.sign(sha256(new TextEncoder().encode(address)), host.sk));
+    const hosts = Array.from({ length: 80 }, () => person());
+    await start({ events: hosts.map((h, i) => liveEvent(svc, { d: `s${i}`, title: `Stream ${i}`, viewers: 1000 - i, streaming: `https://tv.example.org/s${i}.m3u8`, extra: [['p', h.pk, '', 'Host', proof(h, `30311:${svc.pk}:s${i}`)]] })) });
+    await openPlayer(`${svc.pk}:s0`);
+    const times: number[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const t = performance.now();
+      key('ArrowDown');
+      flushSync();
+      times.push(performance.now() - t);
+      expect(screen()).toMatchObject({ key: `${svc.pk}:s${i}` });
+    }
+    // Generous: checking 80 host proofs per press took 400 ms and more.
+    expect(Math.max(...times)).toBeLessThan(150);
+  });
+});
+
+describe('review of 1db9949: navigation while the player’s step Home is on its way', () => {
+  async function leaveAdult() {
+    await start({ hideAdult: false });
+    await openPlayer(`${late.pk}:x`);
+    hiddenElsewhere();
+    expect(screen().name).toBe('home');
+  }
+
+  it('Back pressed in the gap: waits for the step, then one Back asks Sofa for its home screen', async () => {
+    await leaveAdult();
+    key('Escape');
+    await vi.waitFor(() => expect(document.title.startsWith(HOME_MARKER)).toBe(true));
+    expect(screen().name).toBe('home');
+  });
+
+  it('Settings opened in the gap: it opens once the step lands, and one Back returns Home', async () => {
+    await leaveAdult();
+    click($('settings'));
+    await vi.waitFor(() => expect(screen().name).toBe('settings'));
+    key('Escape');
+    await vi.waitFor(() => expect(screen().name).toBe('home'));
+    expect(document.title.startsWith(HOME_MARKER)).toBe(false);
   });
 });
