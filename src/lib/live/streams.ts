@@ -1,0 +1,260 @@
+/**
+ * Live streams from NIP-53 "live event" announcements (kind 30311): the same events that
+ * zap.stream and other Nostr live clients show. Pure functions, no I/O: the relays are read in
+ * live.svelte.ts.
+ *
+ * Every event is untrusted. The rules, in order:
+ *  1. Kind 30311, with a d tag. One stream is one address (its author's pubkey plus its d tag):
+ *     the newest event for an address wins, and only one whose signature is good. Dedupe comes
+ *     before the status check, so a newer "ended" replaces an older "live".
+ *  2. status = live.
+ *  3. Fresh: updated (created_at) in the last 2 hours; or a long-running 24/7 stream (its
+ *     `starts` at least 12 hours ago) that is still being updated (in the last 24 hours).
+ *     Never from the future (beyond a few minutes of clock difference).
+ *  4. A `streaming` URL that is https, on a public host, and an HLS playlist (.m3u8).
+ *  5. Not marked for adults (a content-warning tag, an nsfw tag, or 🔞 in the title): this is a
+ *     family TV.
+ * What is shown is cut down to plain short text; a picture only from a public https address.
+ */
+import type { Event } from 'nostr-tools/pure';
+import { isPublicHost, plainLine, publicHttpsUrl } from '../nostr/text.ts';
+
+export const LIVE_KIND = 30311;
+/** Updated within this long: live. */
+export const FRESH_S = 2 * 60 * 60;
+/** A stream that started at least this long ago is a long-running (24/7) one... */
+export const LONG_RUNNING_S = 12 * 60 * 60;
+/** ...and stays listed while it is updated at least this often. */
+export const LONG_RUNNING_FRESH_S = 24 * 60 * 60;
+/** Clock difference allowed for an event dated in the future. */
+export const FUTURE_SLACK_S = 5 * 60;
+/** The most streams kept (the most-watched first). */
+export const MAX_STREAMS = 80;
+/** Topic tags shown on a tile. */
+export const SHOWN_TOPICS = 3;
+const MAX_TOPICS = 12;
+const MAX_TITLE = 90;
+const MAX_SUMMARY = 280;
+const MAX_D = 200;
+
+export interface LiveStream {
+  /** `<pubkey>:<d>`: the stream's identity. */
+  key: string;
+  /** `30311:<pubkey>:<d>`: what chat messages point at (their `a` tag). */
+  address: string;
+  /** Who signed the announcement (often a streaming service's key). */
+  pubkey: string;
+  /** The host: the `p` tag with the Host role, else the author. */
+  host: string;
+  title: string;
+  summary: string;
+  /** Public https only; '' for none (a generated gradient is shown instead). */
+  image: string;
+  /** Public https HLS playlist. */
+  streamUrl: string;
+  /** current_participants, if the event says. */
+  viewers: number | null;
+  /** Normalised topic tags, for showing and sorting into rows. */
+  topics: string[];
+  /** `starts`, in seconds, if given. */
+  starts: number | null;
+  /** The event's created_at: when it was last updated. */
+  updatedAt: number;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** The first value of a tag, or undefined. */
+export const tagValue = (event: Pick<Event, 'tags'>, name: string): string | undefined => event.tags.find((t) => t[0] === name && typeof t[1] === 'string')?.[1];
+
+/**
+ * The stream's playable address: the first `streaming` tag that is an https HLS playlist on a
+ * public host. Other kinds of address (moq://, rtmp://, http://, a page) are left out.
+ */
+export function streamUrlOf(tags: string[][]): string {
+  for (const t of tags) {
+    if (t[0] !== 'streaming') continue;
+    const url = publicHttpsUrl(t[1]);
+    if (url && /\.m3u8$/i.test(new URL(url).pathname)) return url;
+  }
+  return '';
+}
+
+/**
+ * Topic tags, made fit to show: lower case, without zap.stream's category prefixes
+ * ("internal:music", "igdb:internal:gaming" become "music", "gaming"); anything else with a colon,
+ * or that is not a short word (letters, digits, - and _), is left out. No repeats.
+ */
+export function topicTags(tags: string[][]): string[] {
+  const out: string[] = [];
+  for (const t of tags) {
+    if (t[0] !== 't' || typeof t[1] !== 'string') continue;
+    const v = t[1].trim().toLowerCase().replace(/^#/, '').replace(/^(?:igdb:)?internal:/, '');
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,23}$/u.test(v) || out.includes(v)) continue;
+    out.push(v);
+    if (out.length >= MAX_TOPICS) break;
+  }
+  return out;
+}
+
+const ADULT_TOPICS = new Set(['nsfw', 'adult', 'porn', 'xxx', '18plus', 'onlyfans']);
+/** Marked for adults: a content-warning tag (NIP-36), an adult topic, or 🔞 in the title. */
+export function markedAdult(event: Pick<Event, 'tags'>): boolean {
+  if (event.tags.some((t) => t[0] === 'content-warning' || (t[0] === 'L' && t[1] === 'content-warning'))) return true;
+  if (topicTags(event.tags).some((t) => ADULT_TOPICS.has(t))) return true;
+  return /🔞/u.test(tagValue(event, 'title') ?? '');
+}
+
+/** The host: a `p` tag whose role is Host (any case), else the author. */
+export function hostOf(event: Pick<Event, 'tags' | 'pubkey'>): string {
+  const p = event.tags.find((t) => t[0] === 'p' && HEX64.test(t[1] ?? '') && (t[3] ?? '').toLowerCase() === 'host');
+  return p?.[1] ?? event.pubkey;
+}
+
+function count(value: string | undefined): number | null {
+  if (!value || !/^\d{1,9}$/.test(value.trim())) return null;
+  return Number(value.trim());
+}
+
+function seconds(value: string | undefined): number | null {
+  if (!value || !/^\d{1,12}$/.test(value.trim())) return null;
+  return Number(value.trim());
+}
+
+/**
+ * Is it still live by the clock? Updated recently, or a long-running stream still updated
+ * now and then.
+ */
+export function isFresh(updatedAt: number, starts: number | null, now: number): boolean {
+  if (updatedAt > now + FUTURE_SLACK_S) return false;
+  if (updatedAt >= now - FRESH_S) return true;
+  const longRunning = starts !== null && starts <= now - LONG_RUNNING_S;
+  return longRunning && updatedAt >= now - LONG_RUNNING_FRESH_S;
+}
+
+/**
+ * One announcement as a stream to show, or null if it is not one (see the rules above; the
+ * signature and the dedupe are collectLiveStreams').
+ */
+export function parseLiveEvent(event: Event, now: number): LiveStream | null {
+  if (event.kind !== LIVE_KIND || !HEX64.test(event.pubkey)) return null;
+  const d = tagValue(event, 'd');
+  if (d === undefined || d.length > MAX_D) return null;
+  if ((tagValue(event, 'status') ?? '').trim().toLowerCase() !== 'live') return null;
+  const starts = seconds(tagValue(event, 'starts'));
+  if (!isFresh(event.created_at, starts, now)) return null;
+  const streamUrl = streamUrlOf(event.tags);
+  if (!streamUrl) return null;
+  if (markedAdult(event)) return null;
+  const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
+  return {
+    key: `${event.pubkey}:${d}`,
+    address: `${LIVE_KIND}:${event.pubkey}:${d}`,
+    pubkey: event.pubkey,
+    host: hostOf(event),
+    title,
+    summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
+    image: publicHttpsUrl(tagValue(event, 'image')),
+    streamUrl,
+    viewers: count(tagValue(event, 'current_participants')),
+    topics: topicTags(event.tags),
+    starts,
+    updatedAt: event.created_at,
+  };
+}
+
+/** Newer first; on a tie, the lower id (as NIP-01 says for replaceable events). */
+const newestFirst = (a: Event, b: Event): number => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * The newest event with a good signature for each address (pubkey + d tag). A forged "newer"
+ * event cannot hide a stream: it fails its signature and the next one counts.
+ */
+export function newestByAddress(events: Event[], verify: (e: Event) => boolean): Event[] {
+  const groups = new Map<string, Event[]>();
+  for (const e of events) {
+    if (e.kind !== LIVE_KIND) continue;
+    const d = tagValue(e, 'd');
+    if (d === undefined) continue;
+    const key = `${e.pubkey}:${d}`;
+    const list = groups.get(key);
+    if (list) list.push(e); else groups.set(key, [e]);
+  }
+  const out: Event[] = [];
+  for (const list of groups.values()) {
+    const seen = new Set<string>();
+    for (const e of list.sort(newestFirst)) {
+      if (seen.has(e.id)) continue;
+      seen.add(e.id);
+      if (verify(e)) { out.push(e); break; }
+    }
+  }
+  return out;
+}
+
+/** Most viewers first; then the most recently updated. */
+export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ?? -1) - (a.viewers ?? -1) || b.updatedAt - a.updatedAt;
+
+/** What the relays sent, as the streams to show: deduped, signed, live, fresh, playable. */
+export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean): LiveStream[] {
+  const streams: LiveStream[] = [];
+  const urls = new Set<string>();
+  for (const e of newestByAddress(events, verify)) {
+    const s = parseLiveEvent(e, now);
+    // The same stream announced twice (by its host and a service): once is enough.
+    if (!s || urls.has(s.streamUrl)) continue;
+    urls.add(s.streamUrl);
+    streams.push(s);
+  }
+  return streams.sort(byViewers).slice(0, MAX_STREAMS);
+}
+
+const RADIO_TOPICS = new Set(['music', 'radio']);
+
+/** Radio: tagged music or radio, or found to carry sound only when played. */
+export const isRadio = (s: LiveStream, audioOnly: ReadonlySet<string>): boolean => audioOnly.has(s.key) || s.topics.some((t) => RADIO_TOPICS.has(t));
+
+export interface Row {
+  id: 'following' | 'live' | 'radio';
+  title: string;
+  streams: LiveStream[];
+}
+
+/**
+ * Home's rows. "From people you follow" first, only when signed in and someone followed is live;
+ * then "Live now" (everything, the followed first); then "Radio".
+ */
+export function buildRows(streams: LiveStream[], { follows, audioOnly = new Set() }: { follows?: ReadonlySet<string> | null; audioOnly?: ReadonlySet<string> } = {}): Row[] {
+  const followed = (s: LiveStream) => !!follows && (follows.has(s.host) || follows.has(s.pubkey));
+  const rows: Row[] = [];
+  const fromFollows = streams.filter(followed);
+  if (follows && fromFollows.length) rows.push({ id: 'following', title: 'From people you follow', streams: fromFollows });
+  const all = follows ? [...fromFollows, ...streams.filter((s) => !followed(s))] : streams;
+  if (all.length) rows.push({ id: 'live', title: 'Live now', streams: all });
+  const radio = streams.filter((s) => isRadio(s, audioOnly));
+  if (radio.length) rows.push({ id: 'radio', title: 'Radio', streams: radio });
+  return rows;
+}
+
+/** Is this an address a stream's picture or playlist may come from? (Exported for the player's loader.) */
+export const allowedMediaUrl = (url: string): boolean => {
+  try { const u = new URL(url); return u.protocol === 'https:' && !u.username && !u.password && isPublicHost(u.hostname); } catch { return false; }
+};
+
+/**
+ * A stream with no picture: a quiet charcoal gradient with a hint of colour of its own (so two
+ * tiles are told apart), always the same for the same stream.
+ */
+export function fallbackGradient(key: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  const hue = (h >>> 0) % 360;
+  return `linear-gradient(135deg, hsl(${hue} 22% 26%), hsl(${(hue + 40) % 360} 18% 14%))`;
+}
+
+/** "1 watching", "1.2k watching". */
+export function viewersLabel(n: number | null): string {
+  if (n === null) return '';
+  const short = n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, '')}k` : String(n);
+  return `${short} watching`;
+}

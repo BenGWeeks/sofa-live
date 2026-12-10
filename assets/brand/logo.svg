@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Sofa Live">
+  <title>Sofa Live</title>
+  <!-- A sofa with a TV aerial on its back, sending out a signal. Edges sit on a grid of 16, one pixel at 32x32, so the gaps stay open when small. -->
+  <rect width="512" height="512" rx="112" fill="#0f1216"/>
+  <g fill="#9dfe0a">
+    <!-- aerial: two rods from the middle of the back, a ball on each tip -->
+    <path fill="none" stroke="#9dfe0a" stroke-width="32" stroke-linecap="round" d="M256 208 192 112M256 208 320 112"/>
+    <circle cx="256" cy="208" r="24"/>
+    <!-- signal: two arcs each side, opening outwards -->
+    <path fill="none" stroke="#9dfe0a" stroke-width="24" stroke-linecap="round" d="M144 80a64 64 0 0 0 0 80M368 80a64 64 0 0 1 0 80M96 48a112 112 0 0 0 0 144M416 48a112 112 0 0 1 0 144"/>
+    <!-- sofa: back cushions, then the arms and base, each with a gap around it; seat cushions; feet -->
+    <g stroke="#0f1216" stroke-width="32" paint-order="stroke">
+      <rect x="128" y="224" width="120" height="96" rx="32"/>
+      <rect x="264" y="224" width="120" height="96" rx="32"/>
+      <path d="M96 328a24 24 0 0 1 48 0v32a16 16 0 0 0 16 16h192a16 16 0 0 0 16-16v-32a24 24 0 0 1 48 0v64a32 32 0 0 1-32 32H128a32 32 0 0 1-32-32z"/>
+    </g>
+    <rect x="160" y="328" width="88" height="32" rx="16"/>
+    <rect x="264" y="328" width="88" height="32" rx="16"/>
+    <path d="M128 420h40v20a12 12 0 0 1-12 12h-16a12 12 0 0 1-12-12zM344 420h40v20a12 12 0 0 1-12 12h-16a12 12 0 0 1-12-12z"/>
+  </g>
+</svg>

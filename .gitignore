@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.log
+# Local settings. Sofa Live needs no secrets; keep it that way.
+.env
+.env.*
+!.env.example
+.claude/

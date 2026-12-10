@@ -1,0 +1,22 @@
+# systemd user unit: serves Sofa Live on http://127.0.0.1:5178 for Sofa to open.
+# Install (as the TV user):
+#   mkdir -p ~/.config/systemd/user && cp deploy/sofa-live.service ~/.config/systemd/user/
+#   # edit WorkingDirectory and the node path below if yours differ (`command -v node`)
+#   systemctl --user daemon-reload && systemctl --user enable --now sofa-live
+[Unit]
+Description=Sofa Live (local web app server)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/GitHub/sofa-live
+ExecStart=/usr/bin/node server/main.ts
+Environment=PORT=5178
+Restart=on-failure
+RestartSec=3
+# The server only reads the project folder and writes nothing.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

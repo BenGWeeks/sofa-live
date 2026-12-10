@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { generateSecretKey } from 'nostr-tools/pure';
+import { ACCOUNT_KEY, loadAccount, pairingUri, PERMISSIONS, saveAccount } from '../src/lib/nostr/account.ts';
+
+function memory() {
+  const m = new Map<string, string>();
+  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
+}
+
+describe('signing in, read-only', () => {
+  it('asks the signer for the public key and nothing else', () => {
+    expect(PERMISSIONS).toEqual(['get_public_key']);
+    const uri = pairingUri(generateSecretKey(), 'abc', { relays: ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.snort.social'], appName: 'Sofa Live' });
+    expect(uri.startsWith('nostrconnect://')).toBe(true);
+    const params = new URL(uri).searchParams;
+    expect(params.get('perms')).toBe('get_public_key');
+    expect(params.getAll('relay')).toHaveLength(3);
+    expect(uri).not.toContain('sign_event');
+  });
+
+  it('keeps only the public key and when, and reads back nothing else', () => {
+    const s = memory();
+    saveAccount(s, { pubkey: 'a'.repeat(64), pairedAt: 5 });
+    expect(JSON.parse(s.m.get(ACCOUNT_KEY)!)).toEqual({ pubkey: 'a'.repeat(64), pairedAt: 5 });
+    expect(loadAccount(s)).toEqual({ pubkey: 'a'.repeat(64), pairedAt: 5 });
+    s.setItem(ACCOUNT_KEY, JSON.stringify({ pubkey: 'nsec1xyz', pairedAt: 1 }));
+    expect(loadAccount(s)).toBeNull();
+    s.setItem(ACCOUNT_KEY, '{bad');
+    expect(loadAccount(s)).toBeNull();
+    saveAccount(s, null);
+    expect(s.m.has(ACCOUNT_KEY)).toBe(false);
+  });
+});

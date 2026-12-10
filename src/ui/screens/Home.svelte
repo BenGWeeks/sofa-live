@@ -1,0 +1,56 @@
+<script lang="ts">
+  /**
+   * Home: rows of large tiles. "From people you follow" (signed in, and someone followed is live),
+   * "Live now", and "Radio". Left and Right go along a row, Up and Down between rows; OK plays.
+   */
+  import { app } from '../../lib/app.svelte.ts';
+  import type { LiveStream, Row } from '../../lib/live/streams.ts';
+  import Icon from '../parts/Icon.svelte';
+  import StreamTile from '../parts/StreamTile.svelte';
+
+  function play(row: Row, stream: LiveStream) {
+    app.router.push({ name: 'player', row: row.id, key: stream.key });
+  }
+</script>
+
+<div class="home">
+  {#if app.loading}
+    <section aria-busy="true" aria-label="Looking for live streams">
+      <h2>Live now</h2>
+      <div class="shelf">{#each [0, 1, 2, 3] as i (i)}<div class="ghost"></div>{/each}</div>
+    </section>
+  {:else if !app.rows.length}
+    <div class="empty">
+      {#if app.error}
+        <h2>Can’t find live streams</h2>
+        <p class="muted">{app.error}</p>
+      {:else}
+        <h2>Nobody’s live right now</h2>
+        <p class="muted">Streams appear here as soon as they start. Sofa Live checks again every minute.</p>
+      {/if}
+      <button class="btn" data-focusable data-autofocus data-key="retry" onclick={() => void app.refresh()}><Icon name="refresh" />Try again</button>
+    </div>
+  {:else}
+    {#each app.rows as row, r (row.id)}
+      <section aria-label={row.title}>
+        <h2>{row.title} <span class="count">{row.streams.length}</span></h2>
+        <div class="shelf" data-focus-row>
+          {#each row.streams as stream, i (stream.key)}
+            <StreamTile {stream} key="{row.id}:{stream.key}" autofocus={r === 0 && i === 0} onplay={() => play(row, stream)} />
+          {/each}
+        </div>
+      </section>
+    {/each}
+  {/if}
+</div>
+
+<style>
+  .home { display: grid; gap: 2.2rem; }
+  section { display: grid; gap: 1rem; }
+  h2 { display: flex; align-items: baseline; gap: 1rem; }
+  .count { font-size: var(--text-min); color: var(--muted); font-weight: 700; }
+  /* A shelf scrolls sideways; the padding leaves room for the focus outline. */
+  .shelf { display: flex; gap: 1rem; overflow-x: auto; overflow-y: hidden; padding: 0.6rem 0.4rem; margin: 0 -0.4rem; scrollbar-width: none; }
+  .ghost { flex: none; width: 34rem; aspect-ratio: 16 / 13; border-radius: var(--radius); background: var(--surface); }
+  .empty { padding: 4rem; border-radius: var(--radius); background: var(--surface); display: grid; gap: 1.6rem; justify-items: start; max-width: 80rem; }
+</style>

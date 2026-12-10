@@ -1,0 +1,196 @@
+<script lang="ts" module>
+  /** How long the overlay stays after a key. */
+  export const OVERLAY_MS = 4000;
+</script>
+
+<script lang="ts">
+  /**
+   * The player, full screen. Video plays in the App's <video>; a stream with sound only (radio)
+   * shows its picture large with a gentle equaliser instead.
+   *
+   * Keys: OK or Play/Pause pauses and plays (playing again goes back to live; there is no
+   * seeking). Up/Down or Channel go to the previous/next stream of the row it was opened from.
+   * Info, or the Chat button, shows the read-only chat. Stop or Back leaves. Any key shows the
+   * overlay (title, host, viewers, LIVE) for 4 seconds.
+   */
+  import { onMount, tick, untrack } from 'svelte';
+  import { app } from '../../lib/app.svelte.ts';
+  import { focusEl } from '../../lib/nav/focus.ts';
+  import { isChannel, isInfo, isOk, withModifier } from '../../lib/nav/keys.ts';
+  import { displayName } from '../../lib/live/profiles.ts';
+  import { viewersLabel, type LiveStream, type Row } from '../../lib/live/streams.ts';
+  import Artwork from '../parts/Artwork.svelte';
+  import Avatar from '../parts/Avatar.svelte';
+  import ChatPanel from '../parts/ChatPanel.svelte';
+  import Equaliser from '../parts/Equaliser.svelte';
+  import Icon from '../parts/Icon.svelte';
+
+  let { row, streamKey, onkeys }: { row: Row['id']; streamKey: string; onkeys: (handler: ((e: KeyboardEvent) => boolean) | null) => void } = $props();
+
+  const player = app.player;
+  // The row as it was when the player opened: Up and Down go along it, even if Home changes.
+  const list: LiveStream[] = untrack(() => [...app.rowStreams(row)]);
+  const stream = $derived(list.find((s) => s.key === streamKey) ?? app.streams.find((s) => s.key === streamKey) ?? null);
+  const profile = $derived(stream ? app.profiles.get(stream.host) : undefined);
+  const host = $derived(stream ? displayName(stream.host, profile) : '');
+  const radio = $derived(player.audioOnly !== false);
+
+  let overlay = $state(true);
+  let chat = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let playButton: HTMLButtonElement | undefined = $state();
+
+  function showOverlay() {
+    overlay = true;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(hideOverlay, OVERLAY_MS);
+  }
+  function hideOverlay() {
+    // Errors stay on screen until dealt with.
+    if (player.state === 'error') return;
+    overlay = false;
+    // Hidden: OK goes back to meaning Play/Pause.
+    if (playButton && document.activeElement !== playButton) focusEl(playButton);
+  }
+
+  $effect(() => {
+    const url = stream?.streamUrl;
+    if (!url) return;
+    untrack(() => player.play(url));
+  });
+
+  function go(step: -1 | 1) {
+    if (list.length < 2) return;
+    const i = Math.max(0, list.findIndex((s) => s.key === streamKey));
+    const next = list[(i + step + list.length) % list.length]!;
+    app.router.replace({ name: 'player', row, key: next.key });
+  }
+
+  function onKey(e: KeyboardEvent): boolean {
+    if (withModifier(e)) return false;
+    const wasHidden = !overlay;
+    showOverlay();
+    if (e.key === 'ArrowUp' || isChannel(e) === -1) { go(-1); return true; }
+    if (e.key === 'ArrowDown' || isChannel(e) === 1) { go(1); return true; }
+    switch (e.key) {
+      case 'MediaPlayPause': case 'MediaPlay': case 'MediaPause': player.toggle(); return true;
+      case 'MediaStop': app.router.back(); return true;
+      // Live: there is nowhere to seek to.
+      case 'MediaRewind': case 'MediaFastForward': case 'MediaTrackNext': case 'MediaTrackPrevious': return true;
+    }
+    if (isInfo(e)) { chat = !chat; return true; }
+    // OK while the overlay is hidden: Play/Pause, whatever button was last focused.
+    if (isOk(e) && wasHidden && player.state !== 'error') { player.toggle(); return true; }
+    return false;
+  }
+
+  onMount(() => {
+    onkeys(onKey);
+    showOverlay();
+    void tick().then(() => { if (playButton) focusEl(playButton); });
+    return () => {
+      onkeys(null);
+      if (timer) clearTimeout(timer);
+      player.stop();
+    };
+  });
+
+  // A failure: focus Retry, so OK tries again.
+  $effect(() => {
+    if (player.state !== 'error') return;
+    overlay = true;
+    void tick().then(() => focusEl(document.querySelector<HTMLElement>('[data-key="retry"]')));
+  });
+</script>
+
+<div class="player" class:radio class:chat-open={chat}>
+  {#if stream && radio}
+    <div class="stage">
+      <div class="cover"><Artwork {stream} big /></div>
+      <div class="about">
+        <span class="live-badge">LIVE</span>
+        <h1 class="clamp2">{stream.title}</h1>
+        <p class="host"><Avatar picture={profile?.picture ?? ''} name={host} size="3.6rem" /><span class="name">{host}</span></p>
+        {#if stream.viewers !== null}<p class="viewers"><Icon name="eye" />{viewersLabel(stream.viewers)}</p>{/if}
+        {#if player.audioOnly === true}
+          <Equaliser playing={player.state === 'playing' && !player.buffering} />
+        {:else if player.state === 'loading'}
+          <p class="muted">Tuning in…</p>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if !stream}
+    <div class="error"><h2>That stream has gone</h2><p class="muted">It is no longer live.</p></div>
+  {/if}
+
+  {#if player.state === 'error'}
+    <div class="error" role="alert">
+      <h2>Can’t play this stream</h2>
+      <p>{player.error}</p>
+      <div class="row">
+        <button class="btn" data-focusable data-key="retry" onclick={() => player.retry()}><Icon name="refresh" />Retry</button>
+        <button class="btn" data-focusable data-key="leave" onclick={() => app.router.back()}><Icon name="back" />Back to Home</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if player.buffering && player.state === 'playing'}<p class="buffering">Catching up…</p>{/if}
+
+  <div class="overlay" class:shown={overlay} aria-hidden={!overlay}>
+    <!-- Radio shows the title, host and viewers large already: the overlay adds only the controls. -->
+    {#if stream && !radio}
+      <div class="top">
+        <span class="live-badge">LIVE</span>
+        <div class="info">
+          <p class="title">{stream.title}</p>
+          <p class="meta"><Avatar picture={profile?.picture ?? ''} name={host} size="2.6rem" />{host}{#if stream.viewers !== null}<span class="dot">·</span><Icon name="eye" />{viewersLabel(stream.viewers)}{/if}</p>
+        </div>
+      </div>
+    {/if}
+    <div class="bottom">
+      <div class="row" data-focus-row>
+        <button bind:this={playButton} class="btn" data-focusable data-autofocus data-key="play" onclick={() => player.toggle()}>
+          <Icon name={player.state === 'paused' ? 'play' : 'pause'} />{player.state === 'paused' ? 'Play' : 'Pause'}
+        </button>
+        <button class="btn" data-focusable data-key="chat" aria-pressed={chat} onclick={() => (chat = !chat)}><Icon name="chat" />{chat ? 'Hide chat' : 'Chat'}</button>
+      </div>
+      {#if list.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
+    </div>
+  </div>
+
+  {#if chat && stream}<ChatPanel address={stream.address} />{/if}
+</div>
+
+<style>
+  .player { position: fixed; inset: 0; overflow: hidden; }
+  .player.radio { background: radial-gradient(ellipse at 30% 40%, var(--surface-2), var(--bg) 70%); }
+  .stage { position: absolute; inset: 0; display: grid; grid-template-columns: 56rem 1fr; gap: 4.5rem; align-items: center; padding: 0 7rem; }
+  .chat-open .stage { right: 34rem; grid-template-columns: 30rem 1fr; padding: 0 4rem; gap: 3rem; }
+  .chat-open .about h1 { font-size: 2.8rem; }
+  .cover { border-radius: 2rem; overflow: hidden; box-shadow: 0 2rem 5rem rgba(0, 0, 0, 0.45); }
+  .about { display: grid; gap: 1.6rem; justify-items: start; min-width: 0; }
+  .about h1 { max-width: 100%; overflow-wrap: anywhere; }
+  .host { display: flex; align-items: center; gap: 1rem; font-size: 2rem; font-weight: 700; color: var(--muted); max-width: 100%; min-width: 0; }
+  .host .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .viewers { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--muted); font-weight: 700; }
+  .viewers :global(.icon) { width: 2rem; height: 2rem; }
+  .error { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 70rem; display: grid; gap: 1.6rem; padding: 3.4rem; border-radius: 2rem; background: var(--surface); z-index: 6; box-shadow: 0 2rem 6rem rgba(0, 0, 0, 0.6); }
+  .buffering { position: absolute; left: 50%; top: 2.4rem; transform: translateX(-50%); padding: 0.4rem 1.4rem; border-radius: 999px; background: rgba(15, 18, 22, 0.85); font-size: var(--text-min); z-index: 5; }
+  /* The overlay: always there (so OK has a button to press), shown for a moment after any key. */
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 3rem 4rem; opacity: 0; transition: opacity 250ms ease; pointer-events: none; z-index: 5;
+    background: linear-gradient(rgba(8, 10, 12, 0.8), transparent 24%, transparent 70%, rgba(8, 10, 12, 0.85)); }
+  .overlay.shown { opacity: 1; }
+  .chat-open .overlay { right: 34rem; }
+  .top { display: flex; gap: 1.6rem; align-items: flex-start; }
+  .top .live-badge { margin-top: 0.6rem; }
+  .info { display: grid; gap: 0.4rem; min-width: 0; }
+  .title { font-size: 2.6rem; font-weight: 900; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { display: flex; align-items: center; gap: 0.8rem; color: var(--muted); font-weight: 700; }
+  .meta :global(.icon) { width: 2rem; height: 2rem; }
+  .dot { margin: 0 0.2rem; }
+  .bottom { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
+  .hint { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: var(--text-min); font-weight: 700; }
+  .hint :global(.icon) { width: 1.8rem; height: 1.8rem; }
+</style>

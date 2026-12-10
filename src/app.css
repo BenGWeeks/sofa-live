@@ -1,0 +1,87 @@
+/*
+ * Sofa Live, a KnowAll AI app. KnowAll's brand, as in Sofa Podcasts and Sofa Market: a luminous
+ * lime on cool charcoal panels, set in Mulish (bundled, never fetched from a font host). Sized for
+ * a TV across the room: 1rem = 1% of the screen width, and nothing smaller than --text-min (24 px
+ * at 1080p).
+ */
+:root {
+  color-scheme: dark;
+  font-size: 1vw;
+  --text-min: 1.25rem;
+  /* KnowAll AI brand tokens */
+  --lime: #9dfe0a;
+  --charcoal: #0f1216;
+  --panel: #232b34;
+  --panel-lo: #1a2027;
+  --panel-hi: #2d3641;
+  --ink: #0d1013;
+  /* roles */
+  --bg: var(--charcoal);
+  --surface: var(--panel-lo);
+  --surface-2: var(--panel);
+  --surface-3: var(--panel-hi);
+  --fg: #f1f5f8;
+  --muted: #b6c1cc;
+  --danger: #ff6b6b;
+  /* The universal "on air" red: the small LIVE badge only. */
+  --live: #e5383b;
+  /*
+   * Lime means "you are here". It is used for focus and the logo, and nothing else, so a lime
+   * button is always the focused one. These tokens and the two :focus rules below are the app's
+   * whole focus style.
+   */
+  --focus: var(--lime);
+  --focus-ink: var(--ink);
+  --focus-width: 0.21rem; /* 4 px at 1080p */
+  --sans: 'Mulish Variable', 'Mulish', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
+  --radius: 1.1rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 1.6rem;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: none;
+}
+#app { height: 100%; }
+h1, h2, h3 { font-weight: 800; letter-spacing: -0.015em; margin: 0; }
+h3 { font-weight: 700; }
+h1 { font-size: 3.4rem; line-height: 1.08; }
+h2 { font-size: 2.2rem; }
+h3 { font-size: 1.8rem; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: var(--text-min); }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: none; text-align: inherit; }
+
+/*
+ * Anything the remote can land on. Tiles get one solid outline on their edge; buttons and tabs are
+ * filled instead. Never both, no gap and no glow.
+ */
+[data-focusable] { outline: none; transition: transform 150ms ease, background-color 120ms ease; }
+[data-focusable]:focus { outline: var(--focus-width) solid var(--focus); outline-offset: 0; }
+[data-focusable]:is(.btn, .tab):focus { outline: none; background: var(--focus); color: var(--focus-ink); }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 0.8rem;
+  min-height: 4.4rem; padding: 0.8rem 2rem; border-radius: 999px;
+  background: var(--surface-2); color: var(--fg); font-size: 1.6rem; font-weight: 700; white-space: nowrap;
+}
+.btn.danger { color: var(--danger); }
+.btn .icon { width: 2rem; height: 2rem; flex: none; }
+.row { display: flex; gap: 1.4rem; align-items: center; flex-wrap: wrap; }
+.pill { display: inline-block; padding: 0.1rem 0.9rem; border-radius: 999px; background: var(--surface-2); font-size: var(--text-min); color: var(--muted); }
+.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.live-badge {
+  display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.15rem 0.9rem; border-radius: 0.6rem;
+  background: var(--live); color: #fff; font-size: var(--text-min); font-weight: 800; letter-spacing: 0.06em;
+}
+.live-badge::before { content: ''; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: #fff; }
