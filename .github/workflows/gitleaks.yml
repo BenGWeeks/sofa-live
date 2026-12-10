@@ -24,4 +24,4 @@ jobs:
           echo "${SHA256}  gl.tar.gz" | sha256sum -c -
           tar -xzf gl.tar.gz gitleaks
           # The whole history, not only the files as they are now.
-          ./gitleaks git . --no-banner --redact --exit-code 1
+          ./gitleaks git . --no-banner --redact --exit-code 1 --log-opts='--full-history --all --diff-merges=first-parent'
