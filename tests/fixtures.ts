@@ -52,12 +52,25 @@ export class FakeReader implements RelayReader {
   queries: Filter[][] = [];
   subscriptions: { filters: Filter[]; handlers: SubscribeHandlers; closed: boolean }[] = [];
   fail = false;
+  /** false: no relay finished the read (it was cut short). */
+  complete = true;
+  /** Hold every query until a test releases it (how many run at once, and stopping them). */
+  hold = false;
+  held: { filters: Filter[]; release: () => void; aborted: boolean }[] = [];
   constructor(events: Event[] = []) { this.events = events; }
-  async query(_relays: string[], filters: Filter[], _options?: QueryOptions): Promise<QueryResult> {
+  async query(_relays: string[], filters: Filter[], options?: QueryOptions): Promise<QueryResult> {
     this.queries.push(filters);
+    if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (this.hold) {
+      await new Promise<void>((resolve, reject) => {
+        const h = { filters, release: resolve, aborted: false };
+        this.held.push(h);
+        options?.signal?.addEventListener('abort', () => { h.aborted = true; reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+      });
+    }
     if (this.fail) throw new Error('No relay answered');
     const match = (e: Event) => filters.some((f) => (!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey)));
-    return { events: this.events.filter(match), complete: true };
+    return { events: this.events.filter(match), complete: this.complete };
   }
   subscribe(_relays: string[], filters: Filter[], handlers: SubscribeHandlers): () => void {
     const sub = { filters, handlers, closed: false };

@@ -4,7 +4,11 @@
  *
  * Every playlist, segment and key is fetched through a loader that refuses anything but a public
  * https address, whatever a playlist points at. Failures become plain messages, with Retry.
- * Whether a stream has pictures is found out as it plays: one with sound only is "radio".
+ * Whether a stream has pictures is found out as it plays: one with sound only is "radio" (and
+ * one found to have pictures after all is not).
+ *
+ * hls.js only: a browser's own HLS would fetch playlists and segments outside that loader, so
+ * there is no fallback to it.
  */
 import Hls, { type HlsConfig, type Loader, type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from 'hls.js';
 import { allowedMediaUrl } from '../live/streams.ts';
@@ -98,19 +102,29 @@ export class LivePlayer {
   #factory: HlsFactory;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #recovered = false;
-  #onAudioOnly: ((url: string) => void) | null;
+  /** Paused by the person: nothing (a playlist arriving late, say) plays it again but them. */
+  #wantPaused = false;
+  #onSound: ((url: string, soundOnly: boolean) => void) | null;
   #cleanup: (() => void) | null = null;
 
-  constructor(factory: HlsFactory = realHls, onAudioOnly: ((url: string) => void) | null = null) {
+  /** `onSound`: told each time a stream is found to have sound only, or pictures. */
+  constructor(factory: HlsFactory = realHls, onSound: ((url: string, soundOnly: boolean) => void) | null = null) {
     this.#factory = factory;
-    this.#onAudioOnly = onAudioOnly;
+    this.#onSound = onSound;
   }
 
   attach(media: HTMLVideoElement): void {
     this.#media = media;
     const on = (name: string, fn: () => void) => { media.addEventListener(name, fn); return () => media.removeEventListener(name, fn); };
     const offs = [
-      on('playing', () => { this.#started(); this.buffering = false; if (this.state !== 'error') this.state = 'playing'; this.#checkPictures(); }),
+      on('playing', () => {
+        this.#started();
+        this.buffering = false;
+        // Paused before it got going: it stays paused.
+        if (this.#wantPaused) { media.pause(); this.state = 'paused'; return; }
+        if (this.state !== 'error') this.state = 'playing';
+        this.#checkPictures();
+      }),
       on('pause', () => { if (this.state === 'playing') this.state = 'paused'; }),
       on('waiting', () => { if (this.state === 'playing') this.buffering = true; }),
       on('loadedmetadata', () => this.#checkPictures()),
@@ -132,7 +146,7 @@ export class LivePlayer {
     const sound = m.videoWidth === 0 && m.videoHeight === 0;
     if (this.audioOnly === sound) return;
     this.audioOnly = sound;
-    if (sound) this.#onAudioOnly?.(this.url);
+    this.#onSound?.(this.url, sound);
   }
 
   #started(): void {
@@ -166,19 +180,14 @@ export class LivePlayer {
     this.audioOnly = null;
     this.buffering = false;
     this.#recovered = false;
+    this.#wantPaused = false;
     const media = this.#media;
     if (!media) return;
     if (!allowedMediaUrl(url)) { this.#fail(MESSAGES.refused); return; }
+    // hls.js only: never the browser's own HLS (its requests would not go through the loader).
+    if (!this.#factory.isSupported()) { this.#fail(MESSAGES.unsupported); return; }
     this.state = 'loading';
-    this.#timer = setTimeout(() => { if (this.state === 'loading') this.#fail(MESSAGES.silent); }, START_TIMEOUT_MS);
-    if (!this.#factory.isSupported()) {
-      // A browser with HLS of its own (not Electron's Chromium): let it play.
-      if (media.canPlayType('application/vnd.apple.mpegurl')) {
-        media.src = url;
-        void media.play().catch(() => undefined);
-      } else this.#fail(MESSAGES.unsupported);
-      return;
-    }
+    this.#deadline();
     const hls = this.#factory.create(hlsConfig());
     this.#hls = hls;
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data: { levels?: { videoCodec?: string; audioCodec?: string; width?: number }[] }) => {
@@ -187,9 +196,10 @@ export class LivePlayer {
       const levels = data?.levels ?? [];
       if (levels.length && levels.every((l) => l.audioCodec && !l.videoCodec && !l.width)) {
         this.audioOnly = true;
-        this.#onAudioOnly?.(url);
+        this.#onSound?.(url, true);
       }
-      void media.play().catch(() => undefined);
+      // Paused while the playlist was on its way: it stays paused.
+      if (!this.#wantPaused) this.#resumeMedia(media, hls);
     });
     hls.on(Hls.Events.ERROR, (_e, data: { fatal?: boolean; type?: string; details?: string }) => {
       if (this.#hls !== hls || !data?.fatal) return;
@@ -201,17 +211,50 @@ export class LivePlayer {
     hls.attachMedia(media);
   }
 
+  /** Nothing playing yet after START_TIMEOUT_MS: say so, with Retry. */
+  #deadline(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => { this.#timer = null; if (this.state === 'loading') this.#fail(MESSAGES.silent); }, START_TIMEOUT_MS);
+  }
+
+  /** media.play(), and a refusal (the media can't play now) goes to the Retry message. */
+  #resumeMedia(media: HTMLVideoElement, hls: HlsLike | null): void {
+    let started: Promise<void> | undefined;
+    try { started = media.play(); } catch { started = Promise.reject(new Error('play')); }
+    void started?.catch((e: unknown) => {
+      // Paused again (or another stream) meanwhile: that is what the browser's refusal was about.
+      if ((e as { name?: string })?.name === 'AbortError' || this.#wantPaused || this.#hls !== hls || this.#media !== media) return;
+      if (this.state === 'loading' || this.state === 'playing') this.#fail(MESSAGES.other);
+    });
+  }
+
   /** OK or Play/Pause. Playing again goes back to live. */
   toggle(): void {
+    if (this.state === 'playing' || this.state === 'loading') this.pause();
+    else if (this.state === 'paused') this.resume();
+  }
+
+  /** Pause (also before it has started: it then stays paused until played). */
+  pause(): void {
     const m = this.#media;
-    if (!m) return;
-    if (this.state === 'playing' || this.state === 'loading') { m.pause(); this.state = 'paused'; return; }
-    if (this.state === 'paused') {
-      const live = this.#hls?.liveSyncPosition;
-      if (typeof live === 'number' && Number.isFinite(live) && m.currentTime < live - LIVE_LAG_S) m.currentTime = live;
-      void m.play().catch(() => undefined);
-      this.state = 'loading';
-    }
+    if (!m || (this.state !== 'playing' && this.state !== 'loading')) return;
+    this.#wantPaused = true;
+    this.#started();
+    m.pause();
+    this.state = 'paused';
+    this.buffering = false;
+  }
+
+  /** Play again, from the live edge. Not playing within START_TIMEOUT_MS, or refused: Retry. */
+  resume(): void {
+    const m = this.#media;
+    if (!m || this.state !== 'paused') return;
+    this.#wantPaused = false;
+    const live = this.#hls?.liveSyncPosition;
+    if (typeof live === 'number' && Number.isFinite(live) && m.currentTime < live - LIVE_LAG_S) m.currentTime = live;
+    this.state = 'loading';
+    this.#deadline();
+    this.#resumeMedia(m, this.#hls);
   }
 
   retry(): void {
@@ -220,6 +263,7 @@ export class LivePlayer {
 
   stop(): void {
     this.#started();
+    this.#wantPaused = false;
     this.#teardown();
     this.state = 'idle';
     this.buffering = false;

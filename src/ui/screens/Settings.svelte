@@ -34,7 +34,7 @@
       <div>
         <h3>Relays</h3>
         <p class="muted small">Where live streams, profiles and chat are read from. Change them with NOSTR_RELAYS in the app’s .env file.</p>
-        <p class="relays">{#each app.config.relays as relay, i (relay)}{#if i}<span class="sep muted">·</span>{/if}<code>{relay}</code>{/each}</p>
+        <p class="relays">{#each app.relays as relay, i (relay)}{#if i}<span class="sep muted">·</span>{/if}<code>{relay}</code>{/each}</p>
       </div>
     </div>
   </div>
@@ -46,7 +46,7 @@
       <div class="app">
         <img class="mark" src="/icon.svg" alt="" />
         <div>
-          <h3>Sofa Live {app.config.version || __APP_VERSION__}</h3>
+          <h3>Sofa Live {app.config?.version || __APP_VERSION__}</h3>
           <p class="muted small">Nostr live streams (NIP-53), the same ones zap.stream and other Nostr clients show. Watch and listen only.</p>
           <p class="muted small">MIT licence.</p>
         </div>

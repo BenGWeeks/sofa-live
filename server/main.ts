@@ -86,5 +86,10 @@ const started = (): boolean => {
 };
 if (started()) {
   const version = (JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf8')) as { version: string }).version;
-  void serve(loadEnv(projectDir), version, undefined, true);
+  let env: Env;
+  try { env = loadEnv(projectDir); } catch (e) {
+    console.error(`Sofa Live: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  void serve(env, version, undefined, true);
 }

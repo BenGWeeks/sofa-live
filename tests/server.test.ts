@@ -133,7 +133,9 @@ describe('settings', () => {
   it('relays: wss:// only, no credentials, no repeats, at most 8', () => {
     expect(parseRelays('wss://a.example.org, ws://b.example.org, https://c.example.org, wss://u:p@d.example.org, wss://a.example.org')).toEqual(['wss://a.example.org']);
     expect(parseRelays(Array.from({ length: 12 }, (_, i) => `wss://r${i}.example.org`).join(','))).toHaveLength(8);
-    expect(parseRelays('ws://only-plain.example.org')).toEqual(DEFAULT_RELAYS);
+    // Set, but nothing usable: refused, never swapped for the public relays.
+    expect(() => parseRelays('ws://only-plain.example.org')).toThrow(/no usable relay/);
+    expect(parseRelays('')).toEqual(DEFAULT_RELAYS);
   });
 
   it('.env lines, and a bad port falls back', () => {

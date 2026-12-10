@@ -16,7 +16,9 @@
   function begin() {
     failed = false;
     pairing?.cancel();
-    const mine = pairing = startPairing({ relays: app.config.relays, appName: 'Sofa Live' });
+    // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
+    if (!app.relays.length) { pairing = null; failed = true; return; }
+    const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
     mine.pubkey.then((pubkey) => {
       if (gone || pairing !== mine) return;
       app.signIn(pubkey);

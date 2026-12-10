@@ -13,9 +13,14 @@
  *     Never from the future (beyond a few minutes of clock difference).
  *  4. A `streaming` URL that is https, on a public host, and an HLS playlist (.m3u8).
  *  5. Not marked for adults (a content-warning tag, an nsfw tag, or 🔞 in the title): this is a
- *     family TV.
+ *     family TV. Every tag counts (as many as an event may carry), not only the few shown.
+ * One address is one stream: two addresses that give the same playlist are both shown (which
+ * arrived first must not decide who the host is, or whose chat it is).
  * What is shown is cut down to plain short text; a picture only from a public https address.
  */
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { hexToBytes } from '@noble/hashes/utils.js';
 import type { Event } from 'nostr-tools/pure';
 import { isPublicHost, plainLine, publicHttpsUrl } from '../nostr/text.ts';
 
@@ -46,6 +51,12 @@ export interface LiveStream {
   pubkey: string;
   /** The host: the `p` tag with the Host role, else the author. */
   host: string;
+  /**
+   * The host is the author, or proved they host it (NIP-53's proof: their signature over the
+   * stream's address). Anyone can name anyone as host; only a proved host counts as "someone you
+   * follow".
+   */
+  hostProven: boolean;
   title: string;
   summary: string;
   /** Public https only; '' for none (a generated gradient is shown instead). */
@@ -54,8 +65,10 @@ export interface LiveStream {
   streamUrl: string;
   /** current_participants, if the event says. */
   viewers: number | null;
-  /** Normalised topic tags, for showing and sorting into rows. */
+  /** Normalised topic tags, for showing (at most 12). */
   topics: string[];
+  /** Tagged music or radio (any of its tags, not only those shown). */
+  radioTagged: boolean;
   /** `starts`, in seconds, if given. */
   starts: number | null;
   /** The event's created_at: when it was last updated. */
@@ -97,18 +110,56 @@ export function topicTags(tags: string[][]): string[] {
   return out;
 }
 
-const ADULT_TOPICS = new Set(['nsfw', 'adult', 'porn', 'xxx', '18plus', 'onlyfans']);
-/** Marked for adults: a content-warning tag (NIP-36), an adult topic, or 🔞 in the title. */
+const ADULT_TOPICS = new Set(['nsfw', 'adult', 'porn', 'xxx', '18plus', '18+', 'onlyfans']);
+const RADIO_TOPICS = new Set(['music', 'radio']);
+
+/**
+ * Every topic tag, normalised the way topicTags does but with nothing left out: what a stream is
+ * classed by (adults, radio). An event carries at most 2000 tags (eventShaped), so this is bounded.
+ */
+export function allTopics(tags: string[][]): Set<string> {
+  const out = new Set<string>();
+  for (const t of tags) {
+    if (t[0] !== 't' || typeof t[1] !== 'string') continue;
+    out.add(t[1].trim().toLowerCase().replace(/^#/, '').replace(/^(?:igdb:)?internal:/, ''));
+  }
+  return out;
+}
+
+/** Marked for adults: a content-warning tag (NIP-36), an adult topic (any of them), or 🔞 in the title. */
 export function markedAdult(event: Pick<Event, 'tags'>): boolean {
   if (event.tags.some((t) => t[0] === 'content-warning' || (t[0] === 'L' && t[1] === 'content-warning'))) return true;
-  if (topicTags(event.tags).some((t) => ADULT_TOPICS.has(t))) return true;
+  for (const t of allTopics(event.tags)) if (ADULT_TOPICS.has(t)) return true;
   return /🔞/u.test(tagValue(event, 'title') ?? '');
 }
 
+/** Tagged music or radio, in any of its topic tags. */
+export function radioTagged(event: Pick<Event, 'tags'>): boolean {
+  for (const t of allTopics(event.tags)) if (RADIO_TOPICS.has(t)) return true;
+  return false;
+}
+
+const hostTag = (event: Pick<Event, 'tags'>) => event.tags.find((t) => t[0] === 'p' && HEX64.test(t[1] ?? '') && (t[3] ?? '').toLowerCase() === 'host');
+
 /** The host: a `p` tag whose role is Host (any case), else the author. */
 export function hostOf(event: Pick<Event, 'tags' | 'pubkey'>): string {
-  const p = event.tags.find((t) => t[0] === 'p' && HEX64.test(t[1] ?? '') && (t[3] ?? '').toLowerCase() === 'host');
-  return p?.[1] ?? event.pubkey;
+  return hostTag(event)?.[1] ?? event.pubkey;
+}
+
+/**
+ * NIP-53's host proof: the `p` tag's fifth field, the host's signature over the SHA-256 of the
+ * stream's whole address (`30311:<author>:<d>`). Without it, the named host never agreed.
+ */
+export function hostProofValid(hostPubkey: string, address: string, proof: string | undefined): boolean {
+  if (!proof || !/^[0-9a-f]{128}$/.test(proof) || !HEX64.test(hostPubkey)) return false;
+  try { return schnorr.verify(hexToBytes(proof), sha256(new TextEncoder().encode(address)), hexToBytes(hostPubkey)); } catch { return false; }
+}
+
+/** Is the host the author, or a named host who proved it? */
+export function hostProven(event: Pick<Event, 'tags' | 'pubkey'>, address: string): boolean {
+  const tag = hostTag(event);
+  if (!tag || tag[1] === event.pubkey) return true;
+  return hostProofValid(tag[1]!, address, tag[4]);
 }
 
 function count(value: string | undefined): number | null {
@@ -147,17 +198,20 @@ export function parseLiveEvent(event: Event, now: number): LiveStream | null {
   if (!streamUrl) return null;
   if (markedAdult(event)) return null;
   const title = plainLine(tagValue(event, 'title'), MAX_TITLE) || 'Live now';
+  const address = `${LIVE_KIND}:${event.pubkey}:${d}`;
   return {
     key: `${event.pubkey}:${d}`,
-    address: `${LIVE_KIND}:${event.pubkey}:${d}`,
+    address,
     pubkey: event.pubkey,
     host: hostOf(event),
+    hostProven: hostProven(event, address),
     title,
     summary: plainLine(tagValue(event, 'summary'), MAX_SUMMARY),
     image: publicHttpsUrl(tagValue(event, 'image')),
     streamUrl,
     viewers: count(tagValue(event, 'current_participants')),
     topics: topicTags(event.tags),
+    radioTagged: radioTagged(event),
     starts,
     updatedAt: event.created_at,
   };
@@ -168,7 +222,9 @@ const newestFirst = (a: Event, b: Event): number => b.created_at - a.created_at 
 
 /**
  * The newest event with a good signature for each address (pubkey + d tag). A forged "newer"
- * event cannot hide a stream: it fails its signature and the next one counts.
+ * event cannot hide a stream: it fails its signature and the next one counts. A forged copy with
+ * the same id as a good one (only its signature differs) can't hide it either: copies are told
+ * apart by id and signature, and each one is checked before it is put aside.
  */
 export function newestByAddress(events: Event[], verify: (e: Event) => boolean): Event[] {
   const groups = new Map<string, Event[]>();
@@ -182,11 +238,12 @@ export function newestByAddress(events: Event[], verify: (e: Event) => boolean):
   }
   const out: Event[] = [];
   for (const list of groups.values()) {
-    const seen = new Set<string>();
+    const failed = new Set<string>();
     for (const e of list.sort(newestFirst)) {
-      if (seen.has(e.id)) continue;
-      seen.add(e.id);
+      const copy = `${e.id}:${e.sig}`;
+      if (failed.has(copy)) continue;
       if (verify(e)) { out.push(e); break; }
+      failed.add(copy);
     }
   }
   return out;
@@ -195,24 +252,30 @@ export function newestByAddress(events: Event[], verify: (e: Event) => boolean):
 /** Most viewers first; then the most recently updated. */
 export const byViewers = (a: LiveStream, b: LiveStream): number => (b.viewers ?? -1) - (a.viewers ?? -1) || b.updatedAt - a.updatedAt;
 
-/** What the relays sent, as the streams to show: deduped, signed, live, fresh, playable. */
+/**
+ * What the relays sent, as the streams to show: one per address, signed, live, fresh, playable.
+ * Two addresses with the same playlist are two streams (each with its own host and chat).
+ */
 export function collectLiveStreams(events: Event[], now: number, verify: (e: Event) => boolean): LiveStream[] {
   const streams: LiveStream[] = [];
-  const urls = new Set<string>();
   for (const e of newestByAddress(events, verify)) {
     const s = parseLiveEvent(e, now);
-    // The same stream announced twice (by its host and a service): once is enough.
-    if (!s || urls.has(s.streamUrl)) continue;
-    urls.add(s.streamUrl);
-    streams.push(s);
+    if (s) streams.push(s);
   }
   return streams.sort(byViewers).slice(0, MAX_STREAMS);
 }
 
-const RADIO_TOPICS = new Set(['music', 'radio']);
+/** Still live by the clock (a list kept from an earlier read is checked again with this). */
+export const stillFresh = (s: LiveStream, now: number): boolean => isFresh(s.updatedAt, s.starts, now);
 
-/** Radio: tagged music or radio, or found to carry sound only when played. */
-export const isRadio = (s: LiveStream, audioOnly: ReadonlySet<string>): boolean => audioOnly.has(s.key) || s.topics.some((t) => RADIO_TOPICS.has(t));
+/**
+ * Streams found to carry sound only, by key: the playlist address it was found on. A stream whose
+ * address has changed since is not known to be sound only any more.
+ */
+export type AudioOnly = ReadonlyMap<string, string>;
+
+/** Radio: tagged music or radio, or found to carry sound only when its current playlist played. */
+export const isRadio = (s: LiveStream, audioOnly: AudioOnly): boolean => audioOnly.get(s.key) === s.streamUrl || s.radioTagged;
 
 export interface Row {
   id: 'following' | 'live' | 'radio';
@@ -220,12 +283,15 @@ export interface Row {
   streams: LiveStream[];
 }
 
+/** By someone followed: they signed the announcement, or they are its host and proved it. */
+export const byFollowed = (s: LiveStream, follows: ReadonlySet<string>): boolean => follows.has(s.pubkey) || (s.hostProven && follows.has(s.host));
+
 /**
  * Home's rows. "From people you follow" first, only when signed in and someone followed is live;
  * then "Live now" (everything, the followed first); then "Radio".
  */
-export function buildRows(streams: LiveStream[], { follows, audioOnly = new Set() }: { follows?: ReadonlySet<string> | null; audioOnly?: ReadonlySet<string> } = {}): Row[] {
-  const followed = (s: LiveStream) => !!follows && (follows.has(s.host) || follows.has(s.pubkey));
+export function buildRows(streams: LiveStream[], { follows, audioOnly = new Map() }: { follows?: ReadonlySet<string> | null; audioOnly?: AudioOnly } = {}): Row[] {
+  const followed = (s: LiveStream) => !!follows && byFollowed(s, follows);
   const rows: Row[] = [];
   const fromFollows = streams.filter(followed);
   if (follows && fromFollows.length) rows.push({ id: 'following', title: 'From people you follow', streams: fromFollows });

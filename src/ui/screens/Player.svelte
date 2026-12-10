@@ -10,8 +10,13 @@
    *
    * Keys: OK or Play/Pause pauses and plays (playing again goes back to live; there is no
    * seeking). Up/Down or Channel go to the previous/next stream of the row it was opened from.
-   * Info, or the Chat button, shows the read-only chat. Stop or Back leaves. Any key shows the
-   * overlay (title, host, viewers, LIVE) for 4 seconds.
+   * The Chat button shows the read-only chat. Back leaves. Any key shows the overlay (title,
+   * host, viewers, LIVE) for 4 seconds.
+   *
+   * Sofa sends the remote's transport buttons (Play, Pause, Stop) through MPRIS, which reaches
+   * the page as Media Session actions, so those are handled here: Stop leaves the player. Its
+   * Info button opens Sofa's own guide, so the chat has no remote shortcut through Sofa (an
+   * Info or F9 key press, from a keyboard, still toggles it).
    */
   import { onMount, tick, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
@@ -73,7 +78,9 @@
     if (e.key === 'ArrowUp' || isChannel(e) === -1) { go(-1); return true; }
     if (e.key === 'ArrowDown' || isChannel(e) === 1) { go(1); return true; }
     switch (e.key) {
-      case 'MediaPlayPause': case 'MediaPlay': case 'MediaPause': player.toggle(); return true;
+      case 'MediaPlayPause': player.toggle(); return true;
+      case 'MediaPlay': player.resume(); return true;
+      case 'MediaPause': player.pause(); return true;
       case 'MediaStop': app.router.back(); return true;
       // Live: there is nowhere to seek to.
       case 'MediaRewind': case 'MediaFastForward': case 'MediaTrackNext': case 'MediaTrackPrevious': return true;
@@ -84,11 +91,27 @@
     return false;
   }
 
+  /** Sofa's transport buttons, as Media Session actions (MPRIS). */
+  const ACTIONS: [MediaSessionAction, () => void][] = [
+    ['play', () => { showOverlay(); player.resume(); }],
+    ['pause', () => { showOverlay(); player.pause(); }],
+    ['stop', () => app.router.back()],
+  ];
+  function mediaSession(on: boolean) {
+    const session = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined;
+    if (!session?.setActionHandler) return;
+    for (const [action, handler] of ACTIONS) {
+      try { session.setActionHandler(action, on ? handler : null); } catch { /* not supported here */ }
+    }
+  }
+
   onMount(() => {
     onkeys(onKey);
+    mediaSession(true);
     showOverlay();
     void tick().then(() => { if (playButton) focusEl(playButton); });
     return () => {
+      mediaSession(false);
       onkeys(null);
       if (timer) clearTimeout(timer);
       player.stop();

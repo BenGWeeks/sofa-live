@@ -184,6 +184,30 @@ describe('Home with the remote', () => {
     await vi.waitFor(() => expect(focused()).toBe('retry'));
     expect(document.body.textContent).toContain('Couldn’t reach the Nostr relays');
   });
+
+  it('settings that can’t be loaded: "Couldn’t load settings" with Retry, and no relay contacted until they load', async () => {
+    reader = new FakeReader(fixture());
+    let ok = false;
+    app = resetApp({ reader, storage: memory(me.pk), now: () => NOW, config: async () => { if (!ok) throw new Error('500'); return { relays: ['wss://relay.example.org'], version: 't' }; }, hls: fakeFactory, verify: signedEvent });
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(focused()).toBe('retry'));
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain('Couldn’t load settings');
+    expect(reader.queries).toEqual([]);
+    ok = true;
+    press('Enter');
+    await vi.waitFor(() => expect(document.activeElement?.classList.contains('tile')).toBe(true));
+    expect(reader.queries.length).toBeGreaterThan(0);
+  });
+
+  it('no relay finished the read: it doesn’t claim nobody is live', async () => {
+    reader = new FakeReader([]);
+    reader.complete = false;
+    app = resetApp({ reader, storage: memory(), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent });
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(focused()).toBe('retry'));
+    expect(document.body.textContent).toContain('Some relays didn’t answer');
+    expect(document.body.textContent).not.toContain('Nobody’s live');
+  });
 });
 
 describe('the player with the remote', () => {
@@ -284,6 +308,29 @@ describe('the player with the remote', () => {
     await vi.waitFor(() => expect(focused()).toBe(`live:${host2.pk}:b`));
     expect(app.player.state).toBe('idle');
     expect(FakeHls.made.at(-1)!.destroyed).toBe(true);
+  });
+
+  it('Sofa’s Play, Pause and Stop arrive as Media Session actions (MPRIS): handled, and let go on leaving', async () => {
+    const handlers = new Map<string, (() => void) | null>();
+    Object.defineProperty(navigator, 'mediaSession', { value: { setActionHandler: (a: string, h: (() => void) | null) => handlers.set(a, h) }, configurable: true });
+    try {
+      await openSecond();
+      const v = document.querySelector('video')!;
+      v.dispatchEvent(new Event('playing'));
+      flushSync();
+      expect(app.player.state).toBe('playing');
+      handlers.get('pause')!();
+      expect(app.player.state).toBe('paused');
+      handlers.get('play')!();
+      expect(app.player.state).toBe('loading');
+      handlers.get('stop')!();
+      await vi.waitFor(() => expect(focused()).toBe(`live:${host2.pk}:b`));
+      expect(app.player.state).toBe('idle');
+      expect(handlers.get('stop')).toBeNull();
+      expect(handlers.get('play')).toBeNull();
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).mediaSession;
+    }
   });
 
   it('Back (Escape) leaves too', async () => {

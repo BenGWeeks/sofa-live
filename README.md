@@ -12,15 +12,18 @@ only. Nothing is posted, zapped or reacted to from the TV.
 
 - **Home:** large tiles in rows.
   - **Live now:** every live stream, the most-watched first.
-  - **Radio:** streams tagged music or radio, and any stream found to carry sound only.
-  - **From people you follow:** only when you have signed in, and someone you follow is live.
+  - **Radio:** streams tagged music or radio (in any of their tags), and any stream found to
+    carry sound only (until it shows pictures, or its playlist address changes).
+  - **From people you follow:** only when you have signed in, and someone you follow is live:
+    they signed the stream's announcement, or are named as its host with NIP-53's host proof.
+    Anyone can name anyone as host, so a stream naming a followed person without a proof shows
+    only in Live now.
 - **Player:** full screen, HLS (with [hls.js](https://github.com/video-dev/hls.js), because
   Electron's Chromium has no HLS of its own).
   - Live only: there is no seeking. Pausing and playing again goes back to live.
   - Any key shows the title, host, viewers and a LIVE badge for 4 seconds.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
-- **Chat:** the remote's Info key, or the Chat button, shows the stream's live chat beside it,
-  read-only.
+- **Chat:** the player's Chat button shows the stream's live chat beside it, read-only.
 - **Sign in (optional):** top right. Scan a `nostrconnect://` QR code with your phone's signer
   app (Amber, for example). The TV asks only for your public key, to read your follow list, and
   never holds a private key.
@@ -55,11 +58,14 @@ web app tile for `http://127.0.0.1:5178` with the picture `tile/sofa-live.jpg` (
 | Arrows | Move between tiles (Left/Right along a row, Up/Down between rows and to the header) | Up/Down: previous/next stream in the row; Left/Right: between Pause and Chat |
 | OK (Enter) | Play the stream | Pause/play (the overlay's focused button while it shows) |
 | Back (Escape, Backspace, BrowserBack, Alt+Left) | Close a dialog; on Home, back to Sofa | Back to Home |
-| Play/Pause | | Pause/play |
+| Play, Pause | | Play / pause |
 | Stop | | Back to Home |
 | Rewind / Fast-forward | | Nothing: it's live (shows the overlay) |
 | Channel up / down (PageUp / PageDown) | | Previous / next stream |
-| Info | | Show or hide the chat |
+
+Sofa sends the remote's Play, Pause and Stop through MPRIS: Sofa Live takes them as Media
+Session actions (a keyboard's media keys work too). Sofa's Info button opens Sofa's own guide, so
+the chat is opened with the player's Chat button. (Info or F9 on a keyboard also toggles it.)
 
 Every key in the player shows the overlay for 4 seconds. A stream that fails shows a plain message
 with Retry (focused, so OK tries again) and Back to Home.
@@ -88,8 +94,24 @@ Everything from a relay or a stream host is untrusted.
   - `http:`, `data:`, `moq://` and `rtmp://` addresses.
 
   Every playlist, segment and key hls.js fetches goes through a loader that refuses anything else,
-  whatever a playlist points at.
-- **Relays:** `wss://` only.
+  whatever a playlist points at. Streams play through hls.js only: never the browser's own HLS,
+  whose requests would not go through that loader.
+- **Relays:** `wss://` only, and only the ones the server's config names. If the config can't
+  be read, or isn't what the server sends, Sofa Live contacts no relay at all and says "Couldn't
+  load settings" with Retry. The built-in relays are used only when the server says so
+  (`NOSTR_RELAYS` not set). A `NOSTR_RELAYS` with no usable relay stops the server from starting,
+  rather than quietly reading from public relays instead.
+- **Pairing** (Sign in) talks to the phone over a pool of its own, held to the same kind of
+  limits: only the first three configured relays (relay switching is off, and any other relay is
+  refused), at most 200 messages and 400,000 characters, 64,000 per message, and 5 minutes. When
+  it ends (signed in, Cancel, Back, the time limit, a failure, or too much from the relays) the
+  whole pool is closed at once.
+- **Names and pictures:** at most 500 profiles are remembered (the least recently wanted go
+  first), at most 2 lookups run at once, and closing the chat stops its lookups.
+- **When relays fail:** a read that no relay finished keeps what was shown, checked again by the
+  clock (anything no longer fresh goes), adds what did arrive, and says "Some relays didn't
+  answer". A read that fails outright also drops what is no longer fresh. "Nobody's live" is said
+  only after a read that a relay finished.
 - **Content security policy:**
   - scripts only from the app itself;
   - pictures `https:`;
@@ -105,14 +127,16 @@ Everything from a relay or a stream host is untrusted.
 - **Posting is off:** nothing in the app can post. Chat, zaps and reactions need Ben's approval
   before they are built (see Not yet).
 - **Family TV:** streams marked for adults are left out. That means a NIP-36 `content-warning`, an
-  `nsfw`-style tag, or 🔞 in the title.
+  `nsfw`-style tag (any of the event's tags, not only the few shown), or 🔞 in the title.
 
 ## What counts as live
 
 From the kind 30311 events the relays send (looked for from the last 25 hours):
 
 1. **One stream per address:** its author's pubkey plus its `d` tag. The newest validly signed
-   event wins, before anything else is checked, so a newer `ended` replaces an older `live`.
+   event wins, before anything else is checked, so a newer `ended` replaces an older `live`. A
+   forged copy with the same id can't hide the real one (each copy is checked). Two addresses
+   that give the same playlist are two streams, each with its own host and chat.
 2. **`status` is `live`.**
 3. **Fresh:**
    - updated (`created_at`) in the last 2 hours; or
@@ -125,7 +149,8 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
 5. **Not marked for adults.**
 
 **The host** is the `p` tag with the Host role (any case), because services such as zap.stream
-sign events with their own key; otherwise it is the event's author. Hosts' names and pictures
+sign events with their own key; otherwise it is the event's author. A named host counts as
+"someone you follow" only with NIP-53's proof (their signature over the stream's address). Hosts' names and pictures
 come from their kind 0 profiles.
 
 **Topic tags** are shown in lower case, without zap.stream's category prefixes

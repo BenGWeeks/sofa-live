@@ -20,8 +20,10 @@
     status = 'connecting';
     let wanted: string[] = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const askNames = () => { timer = null; void app.wantProfiles(wanted); wanted = []; };
-    const close = app.reader.subscribe(app.config.relays, chatFilters(target), {
+    // Closing the chat stops its name lookups too: waiting ones are dropped, one under way stopped.
+    const lookups = new AbortController();
+    const askNames = () => { timer = null; void app.wantProfiles(wanted, lookups.signal); wanted = []; };
+    const close = app.reader.subscribe(app.relays, chatFilters(target), {
       onEvent: (event) => {
         const m = parseChat(event, target, app.now(), app.verify);
         if (!m) return;
@@ -33,7 +35,7 @@
       onCaughtUp: () => { status = 'live'; },
       onStopped: (reason) => { status = reason; },
     });
-    return () => { close(); if (timer) clearTimeout(timer); };
+    return () => { close(); lookups.abort(); if (timer) clearTimeout(timer); };
   });
 </script>
 

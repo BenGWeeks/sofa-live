@@ -27,14 +27,21 @@ export interface Env {
 
 export const DEFAULT_PORT = 5178;
 
-/** wss:// relay addresses only, no credentials, without repeats, at most MAX_RELAYS. */
+export class EnvError extends Error {}
+
+/**
+ * wss:// relay addresses only, no credentials, without repeats, at most MAX_RELAYS. Not set: the
+ * built-in public relays. Set, but with no usable relay in it: refused (the server won't start),
+ * never quietly swapped for the public ones the owner didn't choose.
+ */
 export function parseRelays(value: string | undefined): string[] {
   if (!value?.trim()) return [...DEFAULT_RELAYS];
   const list = value.split(',').map((s) => s.trim()).filter((r) => {
     try { const u = new URL(r); return u.protocol === 'wss:' && !u.username && !u.password; } catch { return false; }
   });
   const unique = [...new Set(list)].slice(0, MAX_RELAYS);
-  return unique.length ? unique : [...DEFAULT_RELAYS];
+  if (!unique.length) throw new EnvError('NOSTR_RELAYS has no usable relay (wss:// addresses, comma-separated)');
+  return unique;
 }
 
 export function loadEnv(projectDir: string, base: Record<string, string | undefined> = process.env): Env {

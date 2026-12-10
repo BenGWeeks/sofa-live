@@ -111,4 +111,86 @@ describe('the live player', () => {
     expect(v.currentTime).toBe(100);
     expect(v.play).toHaveBeenCalled();
   });
+
+  it('paused before the playlist arrives: it stays paused when it does', () => {
+    const v = video();
+    const p = new LivePlayer(fakeFactory);
+    p.attach(v);
+    p.play('https://tv.example.org/live.m3u8');
+    p.toggle();
+    expect(p.state).toBe('paused');
+    const paused = vi.mocked(v.pause).mock.calls.length;
+    FakeHls.made[0]!.emit('hlsManifestParsed', { levels: [{ videoCodec: 'avc1', audioCodec: 'mp4a.40.2', width: 1280 }] });
+    expect(v.play).not.toHaveBeenCalled();
+    // And if the media starts anyway, it is paused again.
+    v.dispatchEvent(new Event('playing'));
+    expect(p.state).toBe('paused');
+    expect(v.pause).toHaveBeenCalledTimes(paused + 1);
+    // Played by the person: now it plays.
+    p.toggle();
+    expect(v.play).toHaveBeenCalledTimes(1);
+    expect(p.state).toBe('loading');
+  });
+
+  it('a refused resume goes to the Retry message', async () => {
+    const v = video();
+    const p = new LivePlayer(fakeFactory);
+    p.attach(v);
+    p.play('https://tv.example.org/live.m3u8');
+    v.dispatchEvent(new Event('playing'));
+    p.pause();
+    v.play = vi.fn(() => Promise.reject(new DOMException('no', 'NotAllowedError')));
+    p.resume();
+    await Promise.resolve(); await Promise.resolve();
+    expect(p.state).toBe('error');
+    expect(p.error).toBe(MESSAGES.other);
+  });
+
+  it('a resume that never plays times out to the Retry message', () => {
+    vi.useFakeTimers();
+    const v = video();
+    const p = new LivePlayer(fakeFactory);
+    p.attach(v);
+    p.play('https://tv.example.org/live.m3u8');
+    v.dispatchEvent(new Event('playing'));
+    p.pause();
+    vi.advanceTimersByTime(START_TIMEOUT_MS * 2);
+    expect(p.state).toBe('paused');
+    v.play = vi.fn(() => new Promise<void>(() => undefined));
+    p.resume();
+    vi.advanceTimersByTime(START_TIMEOUT_MS + 1);
+    expect(p.state).toBe('error');
+    expect(p.error).toBe(MESSAGES.silent);
+  });
+
+  it('hls.js only: without it, nothing is handed to the browser\'s own HLS', () => {
+    const v = video();
+    v.canPlayType = vi.fn(() => 'probably' as CanPlayTypeResult);
+    const p = new LivePlayer({ isSupported: () => false, create: () => new FakeHls() });
+    p.attach(v);
+    p.play('https://tv.example.org/live.m3u8');
+    expect(p.state).toBe('error');
+    expect(p.error).toBe(MESSAGES.unsupported);
+    expect(v.getAttribute('src')).toBeNull();
+    expect(v.play).not.toHaveBeenCalled();
+    expect(FakeHls.made).toHaveLength(0);
+  });
+
+  it('sound only, then pictures: both are reported, so Radio follows', () => {
+    const v = video();
+    const told: [string, boolean][] = [];
+    const p = new LivePlayer(fakeFactory, (url, sound) => told.push([url, sound]));
+    p.attach(v);
+    p.play('https://tv.example.org/live.m3u8');
+    const size = (w: number) => {
+      Object.defineProperty(v, 'readyState', { value: 4, configurable: true });
+      Object.defineProperty(v, 'videoWidth', { value: w, configurable: true });
+      Object.defineProperty(v, 'videoHeight', { value: w ? 720 : 0, configurable: true });
+      v.dispatchEvent(new Event('resize'));
+    };
+    size(0);
+    size(1280);
+    expect(told).toEqual([['https://tv.example.org/live.m3u8', true], ['https://tv.example.org/live.m3u8', false]]);
+    expect(p.audioOnly).toBe(false);
+  });
 });

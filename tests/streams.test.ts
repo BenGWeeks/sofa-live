@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildRows, collectLiveStreams, FRESH_S, isFresh, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, streamUrlOf, topicTags, viewersLabel, fallbackGradient } from '../src/lib/live/streams.ts';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { buildRows, collectLiveStreams, FRESH_S, hostProofValid, isFresh, isRadio, LONG_RUNNING_FRESH_S, markedAdult, newestByAddress, parseLiveEvent, radioTagged, streamUrlOf, topicTags, viewersLabel, fallbackGradient } from '../src/lib/live/streams.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
-import { forged, liveEvent, NOW, person } from './fixtures.ts';
+import { forged, liveEvent, NOW, person, type Person } from './fixtures.ts';
+
+/** NIP-53's host proof: the host's signature over the SHA-256 of the stream's address. */
+const proof = (host: Person, address: string) => bytesToHex(schnorr.sign(sha256(new TextEncoder().encode(address)), host.sk));
 
 const alice = person(), bob = person(), service = person();
 const collect = (events: Parameters<typeof collectLiveStreams>[0]) => collectLiveStreams(events, NOW, signedEvent);
@@ -98,8 +104,22 @@ describe('dedupe: one stream per pubkey + d tag, the newest', () => {
     expect(collect([liveEvent(alice, { d: 'x', streaming: 'https://a.example.org/a.m3u8' }), liveEvent(bob, { d: 'x', streaming: 'https://b.example.org/b.m3u8' })])).toHaveLength(2);
   });
 
-  it('the same stream address announced twice is shown once', () => {
-    expect(collect([liveEvent(alice, { d: 'x' }), liveEvent(bob, { d: 'y' })])).toHaveLength(1);
+  it('two addresses with the same playlist are two streams: which arrived first decides nothing', () => {
+    const a = liveEvent(alice, { d: 'x', viewers: 5 }), b = liveEvent(bob, { d: 'y', viewers: 4 });
+    for (const order of [[a, b], [b, a]]) {
+      const streams = collect(order);
+      expect(streams.map((s) => s.key)).toEqual([`${alice.pk}:x`, `${bob.pk}:y`]);
+      expect(streams.map((s) => s.address)).toEqual([`30311:${alice.pk}:x`, `30311:${bob.pk}:y`]);
+    }
+  });
+
+  it('a forged copy with the same id, arriving first, does not hide the real one', () => {
+    const real = liveEvent(alice, { title: 'Real' });
+    const bad = forged(real, { sig: 'f'.repeat(128) });
+    expect(bad.id).toBe(real.id);
+    expect(collect([bad, real]).map((s) => s.title)).toEqual(['Real']);
+    expect(collect([bad, bad, real]).map((s) => s.title)).toEqual(['Real']);
+    expect(collect([bad])).toEqual([]);
   });
 
   it('sorts by viewers, then most recently updated', () => {
@@ -173,6 +193,21 @@ describe('topic tags', () => {
     expect(markedAdult({ tags: [['t', 'music']] })).toBe(false);
     expect(parseLiveEvent(liveEvent(alice, { topics: ['nsfw'] }), NOW)).toBeNull();
   });
+
+  it('every topic tag counts for adults and radio, not only the 12 shown', () => {
+    const many = Array.from({ length: 40 }, (_, i) => `tag${i}`);
+    const adult = liveEvent(alice, { topics: [...many, 'nsfw'] });
+    expect(topicTags(adult.tags)).not.toContain('nsfw');
+    expect(markedAdult(adult)).toBe(true);
+    expect(parseLiveEvent(adult, NOW)).toBeNull();
+    // Even a marker that isn't a short word, written with a prefix.
+    expect(markedAdult({ tags: [...many.map((t) => ['t', t]), ['t', 'internal:18+']] })).toBe(true);
+    const radio = parseLiveEvent(liveEvent(alice, { topics: [...many, 'radio'] }), NOW)!;
+    expect(radio.topics).not.toContain('radio');
+    expect(radioTagged({ tags: [...many.map((t) => ['t', t]), ['t', 'radio']] })).toBe(true);
+    expect(radio.radioTagged).toBe(true);
+    expect(isRadio(radio, new Map())).toBe(true);
+  });
 });
 
 describe('Home rows', () => {
@@ -188,18 +223,46 @@ describe('Home rows', () => {
     expect(rows[1]!.streams.map((s) => s.viewers)).toEqual([10]);
   });
 
-  it('a stream found to be sound only joins Radio', () => {
-    const rows = buildRows(streams, { audioOnly: new Set([streams[2]!.key]) });
+  it('a stream found to be sound only joins Radio, only while its playlist is the one it was found on', () => {
+    const c = streams[2]!;
+    const rows = buildRows(streams, { audioOnly: new Map([[c.key, c.streamUrl]]) });
     expect(rows.find((r) => r.id === 'radio')!.streams.map((s) => s.viewers)).toEqual([10, 3]);
+    // Found on another playlist address: not known to be sound only now.
+    const moved = buildRows(streams, { audioOnly: new Map([[c.key, 'https://a.example.org/old.m3u8']]) });
+    expect(moved.find((r) => r.id === 'radio')!.streams.map((s) => s.viewers)).toEqual([10]);
   });
 
-  it('signed in: streams whose host is followed come first, in their own row and in Live now', () => {
-    const rows = buildRows(streams, { follows: new Set([bob.pk]) });
+  it('signed in: streams by someone followed, or hosted by them with a proof, come first', () => {
+    const address = `30311:${service.pk}:p`;
+    const unproven = collect([liveEvent(service, { d: 'p', viewers: 7, host: bob.pk, streaming: 'https://a.example.org/4.m3u8' })]);
+    // The proof goes in the Host p tag's fifth field.
+    const withProof = liveEvent(service, { d: 'p', viewers: 7, streaming: 'https://a.example.org/4.m3u8', extra: [['p', bob.pk, '', 'Host', proof(bob, address)]] });
+    expect(unproven[0]!.hostProven).toBe(false);
+    const all = [...streams, ...collect([withProof])];
+    expect(all.at(-1)!.hostProven).toBe(true);
+    const rows = buildRows(all, { follows: new Set([bob.pk]) });
     expect(rows.map((r) => r.id)).toEqual(['following', 'live', 'radio']);
     expect(rows[0]!.title).toBe('From people you follow');
-    // Bob hosts "b" (through the service's Host tag) and "c" (his own).
-    expect(rows[0]!.streams.map((s) => s.viewers)).toEqual([10, 3]);
-    expect(rows[1]!.streams.map((s) => s.viewers)).toEqual([10, 3, 50]);
+    // Bob's own "c", and "p" which he proved he hosts; not "b", which only names him.
+    expect(rows[0]!.streams.map((s) => s.viewers)).toEqual([3, 7]);
+    expect(rows[1]!.streams.map((s) => s.viewers)).toEqual([3, 7, 50, 10]);
+  });
+
+  it('a named host without a proof (or a bad one) is not "someone you follow"; the stream stays in Live now', () => {
+    const address = `30311:${service.pk}:q`;
+    const claims = [
+      liveEvent(service, { d: 'q', host: bob.pk }),
+      liveEvent(service, { d: 'q', extra: [['p', bob.pk, '', 'Host', proof(alice, address)]] }),
+      liveEvent(service, { d: 'q', extra: [['p', bob.pk, '', 'Host', proof(bob, `30311:${service.pk}:other`)]] }),
+      liveEvent(service, { d: 'q', extra: [['p', bob.pk, '', 'Host', 'zz']] }),
+    ];
+    for (const claim of claims) {
+      const s = collect([claim]);
+      expect(s[0]!.host).toBe(bob.pk);
+      expect(s[0]!.hostProven).toBe(false);
+      expect(buildRows(s, { follows: new Set([bob.pk]) }).map((r) => r.id)).toEqual(['live']);
+    }
+    expect(hostProofValid(bob.pk, address, proof(bob, address))).toBe(true);
   });
 
   it('no "From people you follow" row when nobody followed is live, or when signed out', () => {
