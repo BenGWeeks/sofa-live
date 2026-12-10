@@ -16,7 +16,7 @@ import { followFilter, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, collectLiveStreams, FRESH_S, LIVE_KIND, LONG_RUNNING_FRESH_S, MAX_STREAMS, stillFresh, byViewers, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { loadAccount, publishToRelays, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { ACCOUNT_KEY, loadAccount, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
 import { loadSettings, saveSettings, type Settings } from './settings.ts';
 import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
@@ -57,6 +57,8 @@ export interface AppDeps {
 export class PairingChanged extends Error {}
 /** Posting hasn't been allowed (Settings, or the first post, asks). */
 export class NotAllowed extends Error {}
+/** Signing out, when this TV's storage wouldn't forget the sign-in. */
+export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
 export class LiveApp {
   router = new Router();
@@ -272,7 +274,7 @@ export class LiveApp {
     void this.wantProfiles([account.pubkey]);
     try {
       const { events } = await this.reader.query(this.relays, followFilter(account.pubkey), { maxEventsPerRelay: 4, maxChars: 4_000_000 });
-      if (this.account !== account) return;
+      if (!samePairing(this.account, account)) return; // the same pairing, even if its approval changed meanwhile
       this.follows = parseFollows(events, account.pubkey, this.now(), this.verify) ?? new Set();
     } catch { /* no follows row this time */ }
   }
@@ -303,12 +305,54 @@ export class LiveApp {
     void this.loadAccountData();
   }
 
-  /** Sign out: the session, the approval and the key are forgotten, and anything waiting on the phone is stopped. */
-  signOut(): void {
+  /**
+   * Sign out: the session, the approval and the key are forgotten, and anything waiting on the
+   * phone is stopped. False if this TV's storage couldn't forget them: then nothing is said to be
+   * signed out (a restart would sign back in), and the account stays as it is.
+   */
+  signOut(): boolean {
     this.#stopSigning();
+    if (!saveAccount(this.storage, null)) return false;
     this.account = null;
     this.follows = null;
-    saveAccount(this.storage, null);
+    return true;
+  }
+
+  /**
+   * What is stored is the truth: another window of this app may have signed out or in (or this
+   * one was away, suspended). Another pairing, or none: everything for the old one stops (any
+   * signing waiting on the phone, its follows) and the stored one is taken up. The same pairing:
+   * only its approval is taken from storage.
+   */
+  reconcileAccount(): void {
+    const stored = loadAccount(this.storage);
+    const mine = this.account;
+    if (samePairing(stored, mine)) {
+      if (stored && mine && stored.approvedAt !== mine.approvedAt) this.account = stored;
+      return;
+    }
+    this.#stopSigning();
+    this.account = stored;
+    this.follows = null;
+    if (stored) void this.loadAccountData();
+  }
+
+  /** Reconcile on a change from another window, and on coming back (shown again, resumed). */
+  watchAccount(win: Window = window): () => void {
+    const onStorage = (e: StorageEvent) => { if (e.key === ACCOUNT_KEY || e.key === null) this.reconcileAccount(); };
+    const onShown = () => { if (win.document.visibilityState !== 'hidden') this.reconcileAccount(); };
+    win.addEventListener('storage', onStorage);
+    win.addEventListener('pageshow', onShown);
+    win.addEventListener('focus', onShown);
+    win.document.addEventListener('visibilitychange', onShown);
+    win.document.addEventListener('resume', onShown);
+    return () => {
+      win.removeEventListener('storage', onStorage);
+      win.removeEventListener('pageshow', onShown);
+      win.removeEventListener('focus', onShown);
+      win.document.removeEventListener('visibilitychange', onShown);
+      win.document.removeEventListener('resume', onShown);
+    };
   }
 
   /** "Allow posting": for this pairing only (a new pairing asks again). */

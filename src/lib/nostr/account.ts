@@ -20,6 +20,7 @@
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
 import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { BunkerSigner, createNostrConnectURI } from 'nostr-tools/nip46';
+import * as nip44 from 'nostr-tools/nip44';
 import { bytesToHex, hexToBytes, normalizeURL } from 'nostr-tools/utils';
 import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
 import { MAX_MESSAGE_CHARS, relayAllowed, signedEvent } from './reader.ts';
@@ -45,6 +46,8 @@ export const ACCOUNT_KEY = 'sofa-live:account';
 /** What is asked of the signer: the public key, and signatures only for what this build can post. */
 export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
 const HEX64 = /^[0-9a-f]{64}$/;
+/** NIP-46 messages. */
+const NOSTR_CONNECT = 24133;
 
 function readSession(raw: unknown): SavedSession | null {
   const v = raw as SavedSession | null;
@@ -67,14 +70,26 @@ export function loadAccount(storage: Pick<Storage, 'getItem'>): Account | null {
   }
 }
 
-/** Save it; null forgets everything (sign out). */
-export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): void {
+/**
+ * Save it; null forgets everything (sign out). False if storage refused (full or unwritable):
+ * signing in is then for this session only, and signing out has not forgotten anything.
+ */
+export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): boolean {
   try {
     if (account) {
       const { pubkey, pairedAt, session, approvedAt } = account;
       storage.setItem(ACCOUNT_KEY, JSON.stringify({ pubkey, pairedAt, session: session && { clientSecret: session.clientSecret, bunker: { pubkey: session.bunker.pubkey, relays: [...session.bunker.relays] } }, approvedAt }));
     } else storage.removeItem(ACCOUNT_KEY);
-  } catch { /* storage full or unwritable: signed in for this session only */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The same pairing (the same person, through the same phone session), whatever its approval. */
+export function samePairing(a: Account | null, b: Account | null): boolean {
+  if (!a || !b) return a === b;
+  return a.pubkey === b.pubkey && a.pairedAt === b.pairedAt && a.session?.clientSecret === b.session?.clientSecret && a.session?.bunker.pubkey === b.session?.bunker.pubkey;
 }
 
 /** Given up before it was done: the phone may still answer, but nobody is listening. */
@@ -185,29 +200,65 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /**
  * Show a QR code; resolve with the person's public key and the session, then hang up (a
  * signature later opens a talk of its own). However it ends (the key, Cancel, the time limit, a
- * failure, too much from the relays), the promise settles at once and the whole pool is closed.
+ * failure, too much from the relays), the promise settles at once and every pool is closed.
+ *
+ * One phone only: the first answer that is signed, encrypted to this TV and carries this QR
+ * code's secret ends the listening there and then. Any later answer (another phone that saw the
+ * code) is ignored, and that first phone's key is the one asked for the person's key and kept.
+ * (nostr-tools' own `fromURI` can still take a second answer while it closes, so it isn't used.)
  */
 export function startPairing(options: PairingOptions): Pairing {
   const clientSecret = generateSecretKey();
+  const clientPubkey = getPublicKey(clientSecret);
   const secret = bytesToHex(generateSecretKey()).slice(0, 16);
   const uri = pairingUri(clientSecret, secret, options);
   const relays = options.relays.slice(0, PAIRING_RELAYS);
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(new PairingCancelled('Pairing timed out')), options.timeoutMs ?? 5 * 60_000);
-  const { pool, close } = pairingPool(relays, () => abort.abort(new PairingOverBudget('The relays sent too much while pairing')), options.WS);
+  const overBudget = () => abort.abort(new PairingOverBudget('The relays sent too much while pairing'));
+  const pools: PairingPool[] = [];
+  const open = () => { const p = pairingPool(relays, overBudget, options.WS); pools.push(p); return p; };
+
+  /** The phone that answers first with this code's secret: its key. */
+  const discover = () => new Promise<string>((resolve, reject) => {
+    const discovery = open();
+    let done = false;
+    const sub = discovery.pool.subscribe(relays, { kinds: [NOSTR_CONNECT], '#p': [clientPubkey], limit: 0 }, {
+      onevent: (event) => {
+        if (done) return;
+        if (event.kind !== NOSTR_CONNECT || !HEX64.test(event.pubkey) || !event.tags.some((t) => t[0] === 'p' && t[1] === clientPubkey) || !verifyEvent(event)) return;
+        let result: unknown;
+        try { result = (JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(clientSecret, event.pubkey))) as { result?: unknown }).result; } catch { return; }
+        if (result !== secret) return;
+        done = true; // before anything else: no other answer is looked at from here on
+        const phone = event.pubkey;
+        try { sub.close(); } catch { /* closing anyway */ }
+        discovery.close();
+        resolve(phone);
+      },
+      onclose: () => { if (!done) reject(new Error('The relays closed before your phone answered')); },
+    });
+  });
+
   const work = (async (): Promise<Paired> => {
-    // No relay switching: the signer can't move the talk to relays of its choosing.
-    const signer = await BunkerSigner.fromURI(clientSecret, uri, { pool, skipSwitchRelays: true }, abort.signal);
+    const phone = await discover();
+    if (abort.signal.aborted) throw abort.signal.reason;
+    // Pinned from the start: only this phone's answers are read.
+    const signer = BunkerSigner.fromBunker(clientSecret, { pubkey: phone, relays, secret: null }, { pool: open().pool });
     try {
-      const pubkey = await signer.getPublicKey();
-      if (!HEX64.test(pubkey) || !HEX64.test(signer.bp.pubkey)) throw new Error('The signer sent something that is not a public key');
+      const pubkey: unknown = await signer.getPublicKey();
+      if (typeof pubkey !== 'string' || !HEX64.test(pubkey)) throw new Error('The signer sent something that is not a public key');
       // The phone's key and our relays; the one-time secret is not kept.
-      return { pubkey, session: { clientSecret: bytesToHex(clientSecret), bunker: { pubkey: signer.bp.pubkey, relays } } };
+      return { pubkey, session: { clientSecret: bytesToHex(clientSecret), bunker: { pubkey: phone, relays } } };
     } finally {
       try { await signer.close(); } catch { /* already closed */ }
     }
   })();
-  const paired = untilAborted(work, abort.signal).finally(() => { clearTimeout(timer); close(); });
+  const paired = untilAborted(work, abort.signal).finally(() => {
+    clearTimeout(timer);
+    abort.abort(new PairingCancelled('Pairing ended')); // a pool still being opened is closed too
+    for (const p of pools) p.close();
+  });
   return { uri, paired, cancel: () => abort.abort(new PairingCancelled('Pairing was cancelled')) };
 }
 

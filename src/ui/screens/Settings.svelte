@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
-  import { app } from '../../lib/app.svelte.ts';
+  import { app, SIGN_OUT_FAILED } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
   const POSTS = CHAT_POSTING || ZAPS;
@@ -13,7 +13,7 @@
     app.router.openDialog({
       kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
       body: 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.',
-      onConfirm: () => { app.signOut(); app.toast('Signed out'); },
+      onConfirm: () => { if (app.signOut()) app.toast('Signed out'); else app.toast(SIGN_OUT_FAILED, 'error'); },
       pairing: app.pairing,
     });
   }

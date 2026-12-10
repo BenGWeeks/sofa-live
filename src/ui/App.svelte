@@ -80,9 +80,10 @@
     app.player.attach(media);
     router.start();
     if (autostart) void app.start();
+    const unwatch = app.watchAccount();
     const observer = new MutationObserver(() => placeFocus());
     observer.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
-    return () => { observer.disconnect(); app.player.detach(); app.stop(); };
+    return () => { unwatch(); observer.disconnect(); app.player.detach(); app.stop(); };
   });
 
   function onKey(e: KeyboardEvent) {
