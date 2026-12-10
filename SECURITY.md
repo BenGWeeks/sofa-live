@@ -41,7 +41,7 @@ the app's connection in your signer app), then tell us.
   and `x-sofa-live` header checks on `GET /api/config`.
 - Handling of untrusted Nostr events: signature checks, size and count budgets, and how titles, names,
   topics and chat are shown (plain text only).
-- The https-only, public-host-only rules for stream playlists, segments, keys and pictures, and the
+- The https-only rules (no IP addresses, local names or credentials in the URL) for stream playlists, segments, keys and pictures, and the
   hls.js loader that enforces them.
 - The relay rules: `wss://` only, only the relays the server's config names, and failing closed when the
   config can't be read.
@@ -75,7 +75,7 @@ the app's connection in your signer app), then tell us.
 
 ## How Sofa Live protects itself
 
-- **No keys on the TV:** Sofa Live needs no secrets, and none are in the repository. Signing in is
+- **Your private key stays on the phone:** Sofa Live needs no secrets, and none are in the repository. Signing in is
   optional and read-only: the phone's signer app tells the TV your public key (`get_public_key` is the
   only permission asked), and that public key, with when it was paired, is all that is kept, in this
   app's browser storage. Your private key never leaves the phone. For pairing, the TV makes a throwaway
@@ -98,8 +98,8 @@ the app's connection in your signer app), then tell us.
   `https://`; URLs naming an IP address, a local name (such as `.local` or `localhost`) or carrying
   credentials are refused. The check is on the URL as written: it does not resolve DNS or follow redirects. Every playlist, segment and
   key goes through an hls.js loader that refuses anything else, and the browser's own HLS is never used.
-- **Content Security Policy:** scripts only from the app itself, pictures `https:`, connections `https:`
-  and `wss:` only; the page can't be framed, and plugins are blocked.
+- **Content Security Policy:** scripts only from the app itself; pictures from the app, `https:` and `data:`; connections to the app
+  itself (its own `/api/config`), `https:` and `wss:`; the page can't be framed, and plugins are blocked.
 - **Family TV:** streams marked for adults are always left out; there is no setting to turn this off.
 - **Sandboxed service:** the systemd user unit runs with `NoNewPrivileges`, `PrivateTmp` and a read-only
   home directory.

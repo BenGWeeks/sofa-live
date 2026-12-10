@@ -156,7 +156,7 @@ Everything from a relay or a stream host is untrusted.
   - It refuses any Host header but its own, for files as well as the API (no DNS rebinding).
   - The API needs the page's own Origin, if one is sent, plus the `x-sofa-live` header, which
     another site cannot add without a CORS preflight that is never answered. GET only.
-- **No secrets:** none in the repo, and none needed. Signing in keeps only your public key (in
+- **No secrets:** none in the repo, and none needed. Signing in keeps only your public key and when you paired (in
   this app's browser storage). The pairing key is thrown away once the phone has answered.
 - **Posting is off:** nothing in the app can post. Chat, zaps and reactions need Ben's approval
   before they are built (see Not yet).
@@ -180,7 +180,7 @@ From the kind 30311 events the relays send (looked for from the last 25 hours):
      last 24 hours.
 
    Never dated more than 5 minutes in the future.
-4. **Playable:** a `streaming` tag that is a public https `.m3u8`. The first such tag is used;
+4. **Playable:** a `streaming` tag that is an https `.m3u8` URL passing the checks above. The first such tag is used;
    `moq://` and other kinds are skipped.
 5. **Not marked for adults.**
 

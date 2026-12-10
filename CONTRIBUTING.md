@@ -71,7 +71,7 @@ The parts on their own are `npm run typecheck`, `npm test` and `npm run build`.
 
 - **TypeScript strict mode**, Svelte 5 runes, and no new runtime dependencies without discussion.
 - **Everything from a relay or stream host is untrusted.** Check signatures before use, keep every read
-  within its budget, show text as text (never HTML), and keep the https-only, public-host-only rules for
+  within its budget, show text as text (never HTML), and keep the https-only URL rules (no IP addresses, local names or credentials) for
   streams and pictures.
 - **Watch and listen only.** Nothing may post, zap or react. Posting needs the maintainer's approval
   before it is built.
