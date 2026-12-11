@@ -14,7 +14,7 @@
   const name = $derived(pubkey ? displayName(pubkey, profile) : '');
 </script>
 
-<button class="tab account" class:signed-in={!!pubkey} data-focusable data-key="account" aria-haspopup={pubkey ? 'menu' : 'dialog'} onclick={() => app.router.openDialog({ kind: pubkey || app.accounts.length ? 'account' : 'pair' })}>
+<button class="tab account" class:signed-in={!!pubkey} data-focusable data-key="account" aria-haspopup="dialog" onclick={() => app.router.openDialog({ kind: pubkey || app.accounts.length ? 'account' : 'pair' })}>
   {#if pubkey}
     <Avatar picture={profile?.picture ?? ''} {name} size="3.4rem" />
     <span class="name"><bdi>{name}</bdi></span>

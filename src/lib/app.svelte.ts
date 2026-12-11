@@ -15,7 +15,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
 import { followFilter, followsOf } from './live/follows.ts';
-import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
+import { displayName, newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
 import { ACCOUNT_KEY, ACCOUNTS_KEY, bumpAccountsRev, loadAccount, loadAccountsRev, loadAccounts, MAX_ACCOUNTS, pairingId, PhoneSilent, publishToRelays, samePairing, saveAccount, saveAccounts, signedAsAsked, signOnPhone, type Account, type PairedAccount, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
@@ -87,9 +87,11 @@ export type ApproveResult = 'approved' | 'changed' | 'not-saved';
 /** Tell the viewer how "Allow posting" went; true if it was allowed. */
 export function sayHowApprovalWent(result: ApproveResult): boolean {
   if (result === 'approved') app.toast('Posting allowed', 'ok');
-  else app.toast(result === 'changed' ? 'Signed-in account changed' : SAVE_FAILED, 'error');
+  else app.toast(result === 'changed' ? ACCOUNTS_CHANGED : SAVE_FAILED, 'error');
   return result === 'approved';
 }
+/** A question asked for an account, refused because the accounts changed since it was asked (here or in another window). */
+export const ACCOUNTS_CHANGED = 'Accounts changed on this TV. Try again.';
 /** A setting (or "Allow posting") this TV couldn't write to its storage. */
 export const SAVE_FAILED = 'Couldn’t save this setting. Try again.';
 export const SIGN_IN_FAILED = 'Couldn’t sign in: this TV couldn’t save your sign-in. Try again.';
@@ -104,14 +106,19 @@ export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget y
 /** A sign-out or switch not done by then is waiting its turn (a follow change, or one of ours): "Signing out…" or "Switching…" is said. */
 export const SLOW_ACCOUNT_MS = 250;
 
-/** The toast for a sign-out, however it went. */
-export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>, name?: string): Promise<void> {
+/**
+ * The toast for signing out of `name`, however it went (and, if that was the active account,
+ * who is signed in now).
+ */
+export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>, name: string): Promise<void> {
+  const before = app.account?.pubkey;
   let result: SignOutResult;
   // Waiting its turn (a follow change under way finishes first): said, so the remote isn't pressed again.
   const slow = setTimeout(() => app.toast('Signing out…'), SLOW_ACCOUNT_MS);
   try { result = await going; } catch { result = 'not-forgotten'; } finally { clearTimeout(slow); }
-  if (result === 'signed-out') app.toast(name ? `Signed out of ${name}` : 'Signed out');
-  else if (result === 'changed') app.toast('Signed-in account changed', 'error');
+  const now = app.account?.pubkey;
+  if (result === 'signed-out') app.toast(now && now !== before ? `Signed out of ${name}. Signed in as ${displayName(now, app.profiles.get(now))}` : `Signed out of ${name}`);
+  else if (result === 'changed') app.toast(ACCOUNTS_CHANGED, 'error');
   else app.toast(SIGN_OUT_FAILED, 'error');
 }
 
@@ -284,8 +291,6 @@ export class LiveApp {
     this.#channel?.close();
     this.#channel = null;
   }
-
-
 
   /** Ask the relays for live streams again. Concurrent calls share one read. */
   refresh(): Promise<void> {
@@ -471,13 +476,12 @@ export class LiveApp {
 
   /**
    * Switch to another paired account, with no phone needed: as signing out of the active one and
-   * in as them, without forgetting anyone (the same lock, stops and checks as those). 'already': it was the active one by its turn (nothing done). 'gone':
-   * not paired by now (signed out of in another window); 'not-saved': storage wouldn't take it,
-   * and nothing changed.
+   * in as them, without forgetting anyone (the same lock, stops and checks as those). 'already':
+   * it was the active one by its turn (nothing done, nothing stopped). 'gone': not paired by now
+   * (signed out of in another window); 'not-saved': storage wouldn't take it, and nothing changed.
    */
   async switchTo(pubkey: string): Promise<'switched' | 'already' | 'gone' | 'not-saved'> {
     this.reconcileAccount();
-    // Already the active one (when its turn comes): 'switched', with nothing stopped (the dry run).
     const done = await this.#changeAccounts<'gone' | 'already'>((active, list) => {
       const to = list.find((a) => a.pubkey === pubkey);
       if (!to) return 'gone' as const;
@@ -505,11 +509,14 @@ export class LiveApp {
    * nothing has changed (the list is put back if the active account couldn't be written).
    * `decide` is run first on what is stored, before anything is stopped or waited for: a request
    * it refuses stops nothing (each time round, too). This window's requests wait for each other
-   * before that, so a refusal is never caused by one of its own still waiting its turn. Every change of accounts goes this way,
-   * except the "Phone not answering" mark (#markSilent), which is written while a follow change
-   * may hold the lock (it is asking the phone), and which changes no pairing.
+   * before that, so a refusal is never caused by one of its own still waiting its turn. `lock`
+   * false (the active account stays as it is: signing out of another): no lock is taken and
+   * nothing is stopped or waited for, as nothing a follow change uses is touched. Every change
+   * of accounts goes this way, except the "Phone not answering" mark (#markSilent), which is
+   * written while a follow change may hold the lock (it is asking the phone), and which changes
+   * no pairing.
    */
-  #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, options: { stop?: boolean } = {}): Promise<R | 'done' | 'not-saved'> {
+  #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, options: { lock?: boolean } = {}): Promise<R | 'done' | 'not-saved'> {
     // This window's changes of accounts one at a time: each is checked (and stops anything) only
     // once the one before has finished, so it sees what that one did (another window's are
     // caught by the checks themselves).
@@ -521,7 +528,7 @@ export class LiveApp {
   /** This window's changes of accounts, in turn (see #changeAccounts). */
   #accountsQueue: Promise<void> = Promise.resolve();
 
-  async #changeAccountsNow<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, { stop = true }: { stop?: boolean }): Promise<R | 'done' | 'not-saved'> {
+  async #changeAccountsNow<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, { lock = true }: { lock?: boolean }): Promise<R | 'done' | 'not-saved'> {
     /** `decide` on what is stored now, written nowhere: a refusal (stale, gone, full...) is given back before anything is stopped. */
     const dryRun = (): R | 'not-saved' | typeof GO => {
       let list: PairedAccount[];
@@ -548,9 +555,9 @@ export class LiveApp {
       const expected = loadAccount(this.storage)?.pubkey;
       const dry = dryRun();
       if (dry !== GO) return dry; // refused: nothing stopped (a Follow under way goes on)
-      if (stop) this.#stopSigning(); // the active account's signing waiting on the phone stops at once
-      // `stop` false (the active account stays): its change isn't stopped, only waited for.
-      const done = !expected ? work(expected) : stop ? await this.#waitForFollow(expected, () => work(expected)) : await this.#follow.exclusive(expected, () => work(expected));
+      if (!lock || !expected) { const done = work(expected); if (done !== AGAIN) return done; continue; }
+      this.#stopSigning(); // the active account's signing waiting on the phone stops at once
+      const done = await this.#waitForFollow(expected, () => work(expected));
       if (done !== AGAIN) return done;
     }
     return 'not-saved';
@@ -581,7 +588,10 @@ export class LiveApp {
     this.account = next;
     this.follows = null;
     this.followsUnsent = new Set();
-    if (next) void this.loadAccountData();
+    if (!next) return;
+    // What this TV already knows of their list (K) at once, until the relays answer: shown only.
+    try { const known = this.#follow.known(FOLLOW_LIST_KIND, next.pubkey); if (known) this.#showKnown(known); } catch { /* unreadable: read from the relays */ }
+    void this.loadAccountData();
   }
 
   /** The accounts as stored, for the menu (storage that can't be read: the active one only). */
@@ -594,20 +604,19 @@ export class LiveApp {
   /**
    * Sign out of the active account: its session, its approval and its key are forgotten, and
    * anything waiting on the phone is stopped. The most recently used of the other accounts is
-   * made active (none left: signed out). `pairing`: the one the confirmation was shown for; if
-   * what is stored is another by now (signed in again elsewhere, or switched), nothing is done
-   * ('changed'). 'not-forgotten' if this TV's storage couldn't forget it: then nothing is said to
+   * made active (none left: signed out). `pairing` and `rev`: the active pairing and the
+   * accounts' change count when the confirmation was shown; if either has changed by now
+   * (signed in again elsewhere, switched, anything since), nothing is done ('changed'). 'not-forgotten' if this TV's storage couldn't forget it: then nothing is said to
    * be signed out (a restart would sign back in), and the account stays as it is. Signing out
    * always wins: it is never undone by an older write.
    */
-  async signOut(pairing?: string | null, rev?: number): Promise<SignOutResult> {
+  async signOut(pairing: string | null, rev: number): Promise<SignOutResult> {
     this.reconcileAccount();
     // A follow change under way (in any window) finishes or stops before the account is forgotten
     // (unless this is refused: then nothing is stopped).
     const done = await this.#changeAccounts<'changed'>((active, list) => {
-      if (pairing !== undefined && !(active && pairingId(active) === pairing)) return 'changed' as const;
-      if (rev !== undefined && loadAccountsRev(this.storage) !== rev) return 'changed' as const; // anything since the question opened
-      if (!active) return { list, active: null };
+      if (!active || pairingId(active) !== pairing) return 'changed' as const;
+      if (loadAccountsRev(this.storage) !== rev) return 'changed' as const; // anything since the question opened
       const rest = list.filter((a) => a.pubkey !== active.pubkey);
       const next = rest.reduce<PairedAccount | null>((m, a) => (!m || a.usedAt > m.usedAt ? a : m), null);
       const entry = next && { ...next, usedAt: this.#nextUse(list) };
@@ -620,9 +629,9 @@ export class LiveApp {
    * Sign out of a paired account, as its confirmation asked: `pairing` is that account's,
    * `opening` the active pairing when it was shown (null: none), and `rev` the accounts' change
    * count then. Any change since (another window switched, signed out, or paired it again, even
-   * if undone since): nothing is done ('changed'). The active one
-   * goes as signOut does; another is only taken off the list, in turn with any account change
-   * (the active account's follow change is waited for, not stopped).
+   * if undone since): nothing is done ('changed'). The active one goes as signOut does; another
+   * is only taken off the list, in turn with this window's other account changes, but without
+   * the active account's lock: a follow change at the phone is neither stopped nor waited for.
    */
   async forgetAccount(pairing: string, opening: string | null, rev: number): Promise<SignOutResult> {
     this.reconcileAccount(); // what is stored is shown, whatever is decided
@@ -633,7 +642,7 @@ export class LiveApp {
       const gone = list.find((a) => pairingId(a) === pairing);
       if (!gone) return 'changed';
       return { list: list.filter((a) => a !== gone), active };
-    }, { stop: false });
+    }, { lock: false });
     return done === 'done' ? 'signed-out' : done === 'not-saved' ? 'not-forgotten' : done;
   }
 
@@ -693,14 +702,10 @@ export class LiveApp {
   }
 
   /**
-   * "Allow posting": for this pairing only (a new pairing asks again). Storage is read first: if
-   * it no longer holds this pairing (signed out, or in as someone else, in another window), the
-   * approval is refused and nothing is written. Only the approval is changed in what was read,
-   * so an old account is never written back over a sign-out.
-   */
-  /**
-   * "Allow posting", for the pairing it was asked for: 'changed' if this TV signed out or in as
-   * someone else meanwhile (in another window, too), 'not-saved' if storage refused the write.
+   * "Allow posting", for the pairing it was asked for only (a new pairing asks again). Storage is
+   * read first: 'changed' if it no longer holds this pairing (signed out, or switched, here or in
+   * another window), and nothing is written; 'not-saved' if storage refused the write. Only the
+   * approval is changed in what was read, so an old account is never written back.
    */
   approve(pairing: string | null): ApproveResult {
     this.reconcileAccount();
@@ -734,7 +739,7 @@ export class LiveApp {
   async #signOnPhone(template: EventTemplate, pairing: string | null, signal: AbortSignal | undefined, needsApproval: boolean): Promise<VerifiedEvent> {
     this.reconcileAccount();
     const account = this.account;
-    if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
+    if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged(ACCOUNTS_CHANGED);
     if (needsApproval && !this.approved) throw new NotAllowed('Posting isn’t allowed yet');
     const mine = new AbortController();
     const stop = () => mine.abort(signal?.reason);
@@ -750,7 +755,7 @@ export class LiveApp {
       }
       this.#markSilent(account, false);
       this.reconcileAccount();
-      if (!this.stillSignedIn(pairing) || (needsApproval && !this.approved) || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
+      if (!this.stillSignedIn(pairing) || (needsApproval && !this.approved) || mine.signal.aborted) throw new PairingChanged(ACCOUNTS_CHANGED);
       return event;
     } finally {
       this.#signing.delete(mine);

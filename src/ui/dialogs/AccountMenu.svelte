@@ -58,12 +58,16 @@
 
 <style>
   .layer { position: fixed; inset: 0; z-index: 30; background: rgba(6, 8, 10, 0.5); }
-  .menu { position: absolute; top: 7.4rem; right: 4rem; width: 56rem; display: grid; gap: 1.8rem; padding: 2.2rem; border-radius: 2rem; background: var(--surface); box-shadow: 0 2rem 6rem rgba(0, 0, 0, 0.6); }
-  .accounts { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
+  /* Never taller than the screen below the header: then the list of accounts scrolls (the focus rules keep the focused row in view). */
+  .menu { position: absolute; top: 7.4rem; right: 4rem; width: 56rem; max-height: calc(100vh - 9.4rem); display: flex; flex-direction: column; gap: 1.8rem; padding: 2.2rem; border-radius: 2rem; background: var(--surface); box-shadow: 0 2rem 6rem rgba(0, 0, 0, 0.6); }
+  .menu > :not(.accounts) { flex: none; }
+  .accounts { flex: 0 1 auto; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0.3rem; display: grid; align-content: start; gap: 1rem; }
   .account { display: flex; align-items: center; gap: 1rem; }
   .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 1.4rem; padding: 0.8rem 1.4rem 0.8rem 0.8rem; border-radius: 1.6rem; background: var(--surface-2); }
   .who:focus { outline: none; background: var(--focus); color: var(--focus-ink); }
   .who:focus .pill, .who:focus .muted { color: var(--focus-ink); background: rgba(13, 16, 19, 0.15); }
+  .who:focus .muted { padding: 0.1rem 0.9rem; border-radius: 999px; }
+  .pill { white-space: nowrap; }
   .names { min-width: 0; display: grid; gap: 0.3rem; }
   .name { font-size: 2rem; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tags { display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }

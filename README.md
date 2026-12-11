@@ -64,25 +64,31 @@ only. Nothing is posted, zapped or reacted to from the TV.
   phone to sign. It never holds a private key.
 - **Accounts (up to 4, as in Sofa Podcasts and Sofa Market):** the account button opens a menu of
   every account paired on this TV, with its picture and name, the active one tagged **Signed
-  in**. Choose another to switch to it at once (no phone needed). **Add account** pairs another
-  and makes it active; with 4 paired it says so (sign out of one first: none is dropped to make
-  room). **Sign out** on a row (asked first) forgets only that account's pairing and approval; if
-  it was the active one, the account you used before it is signed in (none left: signed out). A
-  switch is a sign-out and a sign-in without forgetting anyone: the old account's follow change,
-  any signing waiting on its phone and any dialog acting for it all stop, and the new one's
-  follow list is read. Other windows follow the stored active account. A Sign out question, and
-  Add account or Pair again, are bound to the account that was active when they opened (and
-  Pair again and Sign out to the account they act on), and record how many times the accounts
-  have changed on this TV. If the count has moved by the time you confirm or the phone's answer
-  is saved (checked under the lock), whatever happened meanwhile, even a switch undone since,
-  nothing is done and it says "Signed-in account changed". (A "Phone not answering" mark isn't
-  counted: it changes no pairing.) A request refused like this stops nothing: a Follow under way
-  goes on. One window's requests are taken one at a time (a sign-out waiting for a Follow to
-  finish, then another asked meanwhile), each checked only once the one before is done. Add account and Pair again also close (and their code is cancelled) at the first
-  change they see; Try again counts from then. A sign-out or switch that has to wait
-  its turn (a follow change finishing, or another of yours) says "Signing out…" or "Switching…"
-  meanwhile, and the last account you chose is the one signed in. Settings → **Accounts** opens the same
-  menu.
+  in**. Choose another to switch to it at once (no phone needed): what this TV already knows of
+  their follows shows straight away, and the relays are asked for the latest. **Add account**
+  pairs another and makes it active; with 4 paired it says so (sign out of one first: none is
+  dropped to make room). **Sign out** on a row (asked first) forgets only that account's pairing
+  and approval. Signing out of an account that isn't active is done at once, even while a Follow
+  is waiting on your phone; signing out of the active one signs in the account you used before
+  it ("Signed out of X. Signed in as Y"; none left: signed out). If something has to finish
+  first, it says "Signing out…" or "Switching…" meanwhile, and the last account you chose is the
+  one signed in. If the accounts changed since a question was asked (in another window, say), it
+  does nothing and says "Accounts changed on this TV. Try again." Settings → **Accounts** opens
+  the same menu.
+
+  How it works: a switch is a sign-out and a sign-in without forgetting anyone. The old
+  account's follow change, any signing waiting on its phone and any dialog acting for it all
+  stop. Other windows follow the stored active account. A Sign out question, and Add account or
+  Pair again, are bound to the account that was active when they opened (Pair again and Sign
+  out also to the account they act on). They record a count of the changes to the accounts on
+  this TV; if it has moved by the time you confirm or the phone's answer is saved, whatever
+  happened meanwhile (even a switch undone since), nothing is done. The "Phone not answering"
+  mark isn't counted: it changes no pairing. A request refused like this stops nothing: a Follow
+  under way goes on. One window's requests are taken one at a time, each checked only once the
+  one before is done. Switching and signing out of the active account wait for its follow
+  change (under its lock); signing out of another account takes no lock, as it touches nothing
+  a follow change uses. Add account and Pair again also close (and their code is cancelled) at
+  the first change they see; Try again counts from then.
 - **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
   you removed Sofa from your signer), it says "Your phone didn't answer. If you removed Sofa
   from your signer, pair again.", and the menu marks the account **Phone not answering**, with

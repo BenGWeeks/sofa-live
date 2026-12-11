@@ -246,7 +246,7 @@ export class FollowEditor {
 
   #account(pairing: string | null): Paired {
     const account = this.#host.accountFor(pairing);
-    if (!account) throw new FollowCancelled('Signed-in account changed');
+    if (!account) throw new FollowCancelled('Accounts changed on this TV');
     if (!account.session) throw new FollowRefused('Sign out and sign in again on your phone to follow from this TV');
     if (!this.#locks) throw new FollowRefused(NO_LOCKS);
     return account as Paired;
@@ -335,7 +335,7 @@ export class FollowEditor {
     const stop = this.#guard(account.pubkey, signal);
     try {
       const { known, readFrom } = await this.#read(account, stop.signal);
-      if (stop.signal.aborted || !this.#host.accountFor(pairing)) throw new FollowCancelled('Signed-in account changed');
+      if (stop.signal.aborted || !this.#host.accountFor(pairing)) throw new FollowCancelled('Accounts changed on this TV');
       const base = known.list;
       const tags = changedTags(base, pubkey, action);
       if (tags) { this.#template(base, tags, account.pubkey); this.#notTooMany(known); }
@@ -397,7 +397,7 @@ export class FollowEditor {
     const done: FollowDone = action === 'follow' ? 'followed' : 'unfollowed';
     const stillHere = () => !signal.aborted && !!this.#host.accountFor(plan.pairing);
     const first = await this.#read(account, signal);
-    if (!stillHere()) throw new FollowCancelled('Signed-in account changed');
+    if (!stillHere()) throw new FollowCancelled('Accounts changed on this TV');
     if (first.known.list.id !== plan.base.id) throw new FollowRefused(CHANGED_BEFORE);
     if (!coversRelays(first.readFrom, plan.readFrom)) throw new FollowRefused(RELAYS_CHANGED);
     // G, with K as it is now (another window may have moved it), and the relay list unchanged.
@@ -427,7 +427,7 @@ export class FollowEditor {
       try {
         event = await this.#host.signOnPhone(template, plan.pairing, signal);
       } catch (e) {
-        if (signal.aborted || !this.#host.accountFor(plan.pairing)) throw new FollowCancelled('Signed-in account changed');
+        if (signal.aborted || !this.#host.accountFor(plan.pairing)) throw new FollowCancelled('Accounts changed on this TV');
         if (e instanceof PairingCancelled || e instanceof PairingOverBudget || e instanceof SignatureRefused || e instanceof FollowCancelled) throw e;
         throw new FollowRefused(PHONE_REFUSED);
       }
@@ -439,7 +439,7 @@ export class FollowEditor {
       throw e;
     });
     if (!coversRelays(again.readFrom, first.readFrom) || again.relayListId !== first.relayListId) throw new FollowRefused(RELAYS_CHANGED);
-    if (!stillHere()) throw new FollowCancelled('Signed-in account changed');
+    if (!stillHere()) throw new FollowCancelled('Accounts changed on this TV');
     // I2, with G: a new change becomes K (kept, read back) before anything is sent, only if K is
     // still its parent and the relay list the one read.
     if (tags) {
@@ -488,7 +488,7 @@ export class FollowEditor {
     }
     if (!stillHere()) {
       if (result.sent.length && !rejected) throw new FollowRefused(MAYBE_SAVED);
-      throw new FollowCancelled('Signed-in account changed');
+      throw new FollowCancelled('Accounts changed on this TV');
     }
     if (!confirmed) throw new FollowRefused(rejected ? REJECTED : result.sent.length ? MAYBE_SAVED : NOT_SENT);
     return done;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { CHAT_POSTING, ZAPS } from '../../shared/features.ts';
-  import { app } from '../lib/app.svelte.ts';
+  import { ACCOUNTS_CHANGED, app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
   import { isArrow, isBrowserBack, isKeyboardBack, withModifier } from '../lib/nav/keys.ts';
   import AccountButton from './parts/AccountButton.svelte';
@@ -65,7 +65,7 @@
     const pairing = app.pairing;
     const index = router.dialogs.findIndex(({ dialog }) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing);
     if (index < 0) return;
-    untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
+    untrack(() => { router.closeDialogsFrom(index); app.toast(ACCOUNTS_CHANGED); });
   });
 
   let lastDialogs = 0;
