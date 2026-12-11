@@ -170,7 +170,7 @@ describe('posting to chat (unlocked build)', () => {
     click($('chat'));
     click($('say'));
     await vi.waitFor(() => expect(dialogText()).toContain('Say something'));
-    app.signOut();
+    await app.signOut();
     flushSync();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(document.body.textContent).toContain('Signed-in account changed');

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CHAT_POSTING, FOLLOWING, ZAPS } from '../shared/features.ts';
 import * as unlocked from '../shared/features.unlocked.ts';
-import { APP_MARKERS, FOLLOW_MARKERS, POSTING_ONLY, scanBuild, ZAP_ONLY } from '../scripts/check-build.ts';
+import { APP_MARKERS, FOLLOW_MARKERS, NEVER, POSTING_ONLY, scanBuild, ZAP_ONLY } from '../scripts/check-build.ts';
 import { LiveApp, NotAllowed } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, PERMISSIONS } from '../src/lib/nostr/account.ts';
 import { FakeReader } from './fixtures.ts';
@@ -69,8 +69,9 @@ describe('the build scan', () => {
     expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app, 'assets/index.css': '' }), locked).problems).toEqual([]);
   });
 
-  it('any posting or zap string, in any file of the build, fails it', () => {
-    for (const s of [...POSTING_ONLY, ...ZAP_ONLY]) {
+  it('any posting or zap string, or a standing permission to sign follow lists, in any file of the build, fails it', () => {
+    expect(NEVER).toContain('sign_event:3');
+    for (const s of [...POSTING_ONLY, ...ZAP_ONLY, ...NEVER]) {
       for (const file of ['assets/index.js', 'assets/lazy-chunk.js', 'stray.json']) {
         const files: Record<string, string> = { 'index.html': html, 'assets/index.js': app, 'assets/index.css': '' };
         files[file] = (files[file] ?? '') + `;x("${s}")`;

@@ -12,8 +12,9 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 export const followFilter = (pubkey: string): Filter[] => [{ kinds: [3], authors: [pubkey], limit: 2 }];
 
 /** The keys `user` follows, from their newest signed list; null if there is none. */
-export function parseFollows(events: Event[], user: string, now: number, verify: (e: Event) => boolean): Set<string> | null {
-  const lists = events.filter((e) => e.kind === 3 && e.pubkey === user && e.created_at <= now + 300).sort((a, b) => b.created_at - a.created_at);
+export function parseFollows(events: Event[], user: string, _now: number, verify: (e: Event) => boolean): Set<string> | null {
+  // One rule with Follow's: the newest signed list, whatever its date (created_at, then the lower id).
+  const lists = events.filter((e) => e.kind === 3 && e.pubkey === user).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const e of lists) {
     if (!verify(e)) continue;
     return followsOf(e);

@@ -9,9 +9,11 @@ import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
+import type { Screen } from '../src/lib/nav/router.svelte.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
 import { FakeHls, fakeFactory } from './fake-hls.ts';
+import { FakeLocks } from './fake-locks.ts';
 import { FakeReader, followsEvent, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 
 const host = person(), friend = person(), me = person(), service = person(), other = person();
@@ -40,6 +42,7 @@ async function start({ signedIn = true } = {}) {
     now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
     phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; return finalizeEvent(structuredClone(template), me.sk); },
     publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [], sent: relays }; },
+    locks: new FakeLocks() as unknown as LockManager, channel: null,
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
@@ -56,6 +59,13 @@ async function ask(title: string) {
   await vi.waitFor(() => expect(dialogText()).toContain(title));
 }
 const toasts = () => app.toasts.map((t) => t.text);
+/** Resolves once the next prepareFollow has finished (either way), and a moment after. */
+function prepareSettles(): Promise<void> {
+  const real = app.prepareFollow.bind(app);
+  return new Promise((resolve) => {
+    app.prepareFollow = (...args) => { const p = real(...args); p.then(() => undefined, () => undefined).finally(() => setTimeout(resolve, 10)); return p; };
+  });
+}
 
 async function openPlayer(key: string) {
   click(document.querySelector(`[data-key="live:${key}"]`));
@@ -182,6 +192,47 @@ describe('the Follow button', () => {
     while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
     await vi.waitFor(() => expect(dialogText()).toContain('Follow Goat Farmer?'));
     expect($('follow')!.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('GPT: Back while the list is read: no question opens anywhere, and nothing is said', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.back();
+    flushSync();
+    await vi.waitFor(() => expect($('play')).toBeNull());
+    expect(reader.held.some((h) => h.aborted)).toBe(true); // the read is stopped, not left to run
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Follow Goat Farmer?');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(toasts().filter((t) => /nothing was changed|Cancelled/.test(t))).toEqual([]);
+    expect(signed).toHaveLength(0);
+  });
+
+  it('switched to another proven host while the list is read: no question about the first', async () => {
+    await start();
+    reader.events.push(liveEvent(other, { d: 'b', title: 'Sheep cam', viewers: 20, streaming: 'https://tv.example.org/b.m3u8' }), profileEvent(other, { name: 'Shepherd' }));
+    await app.refresh();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.replace({ ...(app.router.current.screen as Extract<Screen, { name: 'player' }>), key: `${other.pk}:b` });
+    flushSync();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Sheep cam'));
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Goat Farmer?');
+    expect(signed).toHaveLength(0);
   });
 
   it('signed out while the phone is asked: stopped, nothing sent, and nothing said for the old account', async () => {

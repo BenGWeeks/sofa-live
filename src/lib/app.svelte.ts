@@ -9,11 +9,12 @@
  */
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../shared/features.ts';
-import { changedTags, dropLock, FOLLOW_READ, followCount, followMarkKey, followListTemplate, fitsPhoneSigning, isNewerList, newestFollowList, olderThanMark, raiseMark, RELAY_LIST_KIND, takeLock, uniqueRelays, writeRelays, type FollowAction } from './live/follow-edit.ts';
+import { FOLLOW_LIST_KIND, FOLLOW_READ, followMarkKey, keepMark, loadPending, newestFollowList, olderThanMark, type FollowAction } from './live/follow-edit.ts';
+import { FollowCancelled, FollowEditor, type FollowDone, type FollowPlan } from './follow-change.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
-import { followFilter, followsOf, parseFollows } from './live/follows.ts';
+import { followFilter, followsOf } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
@@ -52,6 +53,10 @@ export interface AppDeps {
   /** Signing on the phone, and sending to relays (tests give fakes). */
   phone?: PhoneSigner;
   publish?: Publisher;
+  /** Web Locks (one follow change at a time across windows): the browser's, or a test's. None: no Follow. */
+  locks?: LockManager | null;
+  /** How windows tell each other to stop a follow change (sign-out): the browser's, or a test's. */
+  channel?: Pick<BroadcastChannel, 'postMessage' | 'addEventListener' | 'close'> | null;
 }
 
 /** The pairing changed (signed out, or in as someone else) while something was under way for it. */
@@ -62,34 +67,7 @@ export class NotAllowed extends Error {}
 // Follow lists (kind 3) are never in here: only commitFollow signs one, on its own checked path.
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
-/** A Follow or Unfollow that changed nothing (or may not have), and why: said to the viewer as it is. */
-export class FollowRefused extends Error {}
-export const NO_FOLLOW_LIST = 'Couldn’t load your follow list, so nothing was changed';
-export const NOT_IN_FULL = 'Your follow list couldn’t be read in full, so nothing was changed';
-export const OLDER_THAN_SEEN = 'The relays sent an older follow list than this TV has seen, so nothing was changed';
-export const NO_RELAY_LIST = 'Couldn’t read your relay list, so nothing was changed';
-export const TOO_BIG = 'Your follow list is too big to sign through your phone, so nothing was changed';
-export const BUSY = 'A follow change is already under way on this TV, so nothing was changed';
-export const CHANGED_MEANWHILE = 'Your follow list changed while your phone was asked, so nothing was sent. Try again';
-export const MAYBE_SAVED = 'Your change may not have been saved: it was sent, but no relay confirmed it';
-export const NOT_SENT = 'No relay could be reached, so nothing was changed';
-export type FollowDone = 'followed' | 'unfollowed';
-
-/** What prepareFollow read, to show in the confirmation and to commit. */
-export interface FollowPlan {
-  pubkey: string;
-  action: FollowAction;
-  pairing: string | null;
-  /** The newest list, read just now: the change is made to this. */
-  base: Event;
-  /** The tags with the change made; null: nothing to change (already following, or not). */
-  tags: string[][] | null;
-  /** How many people the list follows now. */
-  count: number;
-  /** Where it is read from, and where the change is sent. */
-  readFrom: string[];
-  sendTo: string[];
-}
+export { BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CLOCK_AHEAD, FollowCancelled, FollowRefused, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL, NOT_SENT, NOTHING_TO_CHANGE, OLDER_THAN_SEEN, PHONE_REFUSED, RELAY_LIST_NOT_IN_FULL, RELAY_LIST_OLDER, RELAYS_CHANGED, TOO_BIG, TOO_MANY_WRITE_RELAYS, type FollowDone, type FollowPlan } from './follow-change.ts';
 /** Set once the viewer has been told, the first time, that follow lists are public. */
 export const FOLLOW_EXPLAINED_KEY = 'sofa-live:follow-explained';
 
@@ -116,7 +94,9 @@ export const SIGN_IN_FAILED = 'Couldn’t sign in: this TV couldn’t save your 
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
 /** The toast for a sign-out, however it went. */
-export function sayHowSignOutWent(result: SignOutResult): void {
+export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>): Promise<void> {
+  let result: SignOutResult;
+  try { result = await going; } catch { result = 'not-forgotten'; }
   if (result === 'signed-out') app.toast('Signed out');
   else if (result === 'changed') app.toast('Signed-in account changed', 'error');
   else app.toast(SIGN_OUT_FAILED, 'error');
@@ -180,6 +160,9 @@ export class LiveApp {
   #publish: Publisher;
   /** Signatures being asked of the phone: stopped at once on sign out. */
   #signing = new Set<AbortController>();
+  /** Follow and Unfollow (see follow-change.ts). */
+  #follow: FollowEditor;
+  #channel: AppDeps['channel'];
 
   constructor(deps: AppDeps = {}) {
     this.#phone = deps.phone ?? signOnPhone;
@@ -190,6 +173,25 @@ export class LiveApp {
     this.verify = deps.verify ?? signedEvent;
     this.#config = deps.config ?? fetchConfig;
     this.settings = loadSettings(this.storage);
+    this.#follow = new FollowEditor({
+      reader: this.reader, storage: this.storage, now: () => this.now(), verify: (e) => this.verify(e),
+      relays: () => this.relays,
+      accountFor: (pairing) => { this.reconcileAccount(); return this.stillSignedIn(pairing) ? this.account : null; },
+      signOnPhone: async (template, pairing, signal) => {
+        try { return await this.#signOnPhone(template, pairing, signal, false); }
+        catch (e) { if (e instanceof PairingChanged) throw new FollowCancelled(e.message); throw e; }
+      },
+      publish: (event, relays, options) => this.#publish(event, relays, options),
+      newestEventAt: () => this.#newestEventAt(),
+      showFollows: (follows, pairing) => { if (this.stillSignedIn(pairing)) this.follows = follows; },
+    }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
+    // Another window signing out (or in as someone else) asks this one to stop its follow change.
+    this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);
+    (this.#channel as { unref?: () => void } | null)?.unref?.(); // Node (tests): never what keeps it running
+    this.#channel?.addEventListener('message', (m: MessageEvent) => {
+      const stop = m.data as { stopFollow?: unknown } | null;
+      if (typeof stop?.stopFollow === 'string') this.#follow.stop(stop.stopFollow);
+    });
     this.player = new LivePlayer(deps.hls ?? realHls, (url, soundOnly) => {
       // Both ways: a stream that turns out to have pictures leaves Radio again.
       for (const s of this.streams.filter((x) => x.streamUrl === url)) {
@@ -235,6 +237,15 @@ export class LiveApp {
   stop(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
+    this.#channel?.close();
+    this.#channel = null;
+  }
+
+  /** The newest created_at among the announcements kept (verified): how far the TV's clock may be trusted. */
+  #newestEventAt(): number {
+    let newest = 0;
+    for (const e of this.#latest.values()) if (e.created_at > newest) newest = e.created_at;
+    return newest;
   }
 
   /** Ask the relays for live streams again. Concurrent calls share one read. */
@@ -344,10 +355,14 @@ export class LiveApp {
     try {
       const { events } = await this.reader.query(this.relays, followFilter(account.pubkey), FOLLOW_READ);
       if (!samePairing(this.account, account)) return; // the same pairing, even if its approval changed meanwhile
-      // The newest list seen, kept: a later change is never made to an older one.
-      const newest = newestFollowList(events, account.pubkey, this.verify);
-      if (newest) raiseMark(this.storage, account.pubkey, newest);
-      this.follows = parseFollows(events, account.pubkey, this.now(), this.verify) ?? new Set();
+      // The newest list seen (or the last this TV sent), by the same rule as Follow's; kept as the mark.
+      const pending = loadPending(this.storage, account.pubkey, this.verify);
+      const newest = newestFollowList([...events, ...(pending ? [pending] : [])], account.pubkey, this.verify);
+      if (!newest) { this.follows ??= new Set(); return; }
+      // Older than one already seen (a relay behind): the row stays as it is.
+      if (olderThanMark(this.storage, FOLLOW_LIST_KIND, account.pubkey, newest)) { this.follows ??= new Set(); return; }
+      keepMark(this.storage, FOLLOW_LIST_KIND, account.pubkey, newest);
+      this.follows = followsOf(newest);
     } catch { /* no follows row this time */ }
   }
 
@@ -370,17 +385,34 @@ export class LiveApp {
   }
 
   /**
-   * Signed in with this pairing, once it is saved. False if this TV's storage wouldn't take it:
-   * then nobody new is shown as signed in (whoever is stored stays, as a restart would find).
+   * Signed in with this pairing, once it is saved. False if this TV's storage wouldn't take it
+   * (or `wanted` says no by then): then nobody new is shown as signed in (whoever is stored
+   * stays, as a restart would find). Whoever is signed in first: any follow change of theirs
+   * finishes or stops before this.
    */
-  signIn({ pubkey, session }: Paired): boolean {
-    const account: Account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
-    if (!saveAccount(this.storage, account)) return false;
+  async signIn({ pubkey, session }: Paired, wanted: () => boolean = () => true): Promise<boolean> {
     this.#stopSigning();
-    this.account = account;
-    this.follows = null;
-    void this.loadAccountData();
-    return true;
+    this.reconcileAccount();
+    const save = (): boolean => {
+      if (!wanted()) return false;
+      const account: Account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
+      if (!saveAccount(this.storage, account)) return false;
+      this.#stopSigning();
+      this.account = account;
+      this.follows = null;
+      void this.loadAccountData();
+      return true;
+    };
+    // Whoever is signed in now: any follow change of theirs (in any window) finishes or stops first.
+    const before = loadAccount(this.storage)?.pubkey;
+    return before ? this.#waitForFollow(before, save) : save();
+  }
+
+  /** Ask every window to stop `pubkey`'s follow change, then run `work` once none is under way. */
+  #waitForFollow<T>(pubkey: string, work: () => T): Promise<T> {
+    try { this.#channel?.postMessage({ stopFollow: pubkey }); } catch { /* closed */ }
+    this.#follow.stop(pubkey);
+    return this.#follow.exclusive(pubkey, work);
   }
 
   /**
@@ -391,14 +423,21 @@ export class LiveApp {
    * sign back in), and the account stays as it is. Signing out always wins: it is never undone
    * by an older write.
    */
-  signOut(pairing?: string | null): SignOutResult {
+  async signOut(pairing?: string | null): Promise<SignOutResult> {
     this.#stopSigning();
     this.reconcileAccount();
     if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
-    if (!saveAccount(this.storage, null)) return 'not-forgotten';
-    this.account = null;
-    this.follows = null;
-    return 'signed-out';
+    const forget = (): SignOutResult => {
+      this.reconcileAccount();
+      if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
+      if (!saveAccount(this.storage, null)) return 'not-forgotten';
+      this.account = null;
+      this.follows = null;
+      return 'signed-out';
+    };
+    // A follow change under way (in any window) finishes or stops before the account is forgotten.
+    const pubkey = this.account?.pubkey;
+    return pubkey ? this.#waitForFollow(pubkey, forget) : forget();
   }
 
   /**
@@ -474,6 +513,7 @@ export class LiveApp {
   #stopSigning(): void {
     for (const c of this.#signing) c.abort(new PairingChanged('Signed out'));
     this.#signing.clear();
+    this.#follow?.stop();
   }
 
   /**
@@ -517,117 +557,16 @@ export class LiveApp {
     return this.#publish(event, this.relays);
   }
 
-  /** The account for `pairing`, with a phone session: else PairingChanged (or, with no session, refused). */
-  #followAccount(pairing: string | null): Account & { session: NonNullable<Account['session']> } {
-    if (!FOLLOWING) throw new NotAllowed('Following is not in this version');
-    this.reconcileAccount();
-    const account = this.account;
-    if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
-    if (!account.session) throw new FollowRefused('Sign out and sign in again on your phone to follow from this TV');
-    return account as Account & { session: NonNullable<Account['session']> };
+  /** Follow or Unfollow, step one (FOLLOWING): read in full and work out the change; nothing is signed or sent. */
+  prepareFollow(pubkey: string, action: FollowAction, pairing: string | null, signal?: AbortSignal): Promise<FollowPlan> {
+    if (!FOLLOWING) return Promise.reject(new NotAllowed('Following is not in this version'));
+    return this.#follow.prepare(pubkey, action, pairing, signal);
   }
 
-  /**
-   * The newest follow list, read in full now, or refused (FollowRefused):
-   * - the person's write relays (NIP-65) are read first, from the configured relays;
-   * - then every relay (configured, the signer's, and their write relays) is asked on its own.
-   *   Only a relay that says it has sent everything (EOSE) has answered. Every one must answer
-   *   (all but one, when there are three or more), most of those must hold a list, and nothing
-   *   any relay sent may have been dropped (too big, say): else nothing is changed;
-   * - the newest (created_at, then the lower id) must be no older than the newest this TV has
-   *   ever seen (its high-water mark, raised here).
-   */
-  async #readFollowList(account: Account & { session: NonNullable<Account['session']> }, signal: AbortSignal): Promise<{ base: Event; readFrom: string[]; sendTo: string[] }> {
-    let outbox: Event[];
-    try {
-      const got = await this.reader.query(this.relays, [{ kinds: [RELAY_LIST_KIND], authors: [account.pubkey], limit: 2 }], { maxEventsPerRelay: 8, signal });
-      if (!got.eose) throw new Error('No relay finished');
-      outbox = got.events;
-    } catch (e) {
-      if (signal.aborted) throw new PairingChanged('Cancelled');
-      void e;
-      throw new FollowRefused(NO_RELAY_LIST);
-    }
-    const writes = writeRelays(outbox, account.pubkey, this.verify);
-    const readFrom = uniqueRelays(this.relays, account.session.bunker.relays, writes);
-    const sendTo = uniqueRelays(this.relays, writes);
-    if (!readFrom.length) throw new FollowRefused(NO_FOLLOW_LIST);
-    const reads = await Promise.allSettled(readFrom.map((r) => this.reader.query([r], followFilter(account.pubkey), { ...FOLLOW_READ, signal })));
-    if (signal.aborted) throw new PairingChanged('Cancelled');
-    const results = reads.map((r) => (r.status === 'fulfilled' ? r.value : null));
-    if (results.some((r) => r && r.dropped > 0)) throw new FollowRefused(NOT_IN_FULL);
-    const answered = results.filter((r): r is NonNullable<typeof r> => !!r && r.eose > 0);
-    const need = readFrom.length >= 3 ? readFrom.length - 1 : readFrom.length;
-    const holding = answered.filter((r) => newestFollowList(r.events, account.pubkey, this.verify)).length;
-    if (answered.length < need || holding * 2 <= answered.length) throw new FollowRefused(NO_FOLLOW_LIST);
-    const base = newestFollowList(answered.flatMap((r) => r.events), account.pubkey, this.verify);
-    if (!base) throw new FollowRefused(NO_FOLLOW_LIST);
-    if (olderThanMark(this.storage, account.pubkey, base)) throw new FollowRefused(OLDER_THAN_SEEN);
-    raiseMark(this.storage, account.pubkey, base);
-    return { base, readFrom, sendTo };
-  }
-
-  /** Stopped by a sign-out or another account (as phone signing is), or by `signal`. */
-  #followSignal(signal?: AbortSignal): { signal: AbortSignal; done(): void } {
-    const mine = new AbortController();
-    const stop = () => mine.abort(signal?.reason);
-    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
-    this.#signing.add(mine);
-    return { signal: mine.signal, done: () => { this.#signing.delete(mine); signal?.removeEventListener('abort', stop); } };
-  }
-
-  /**
-   * Follow or Unfollow, step one (FOLLOWING): read the newest list in full (see #readFollowList)
-   * and work out the one change, before anything is asked. The follows row takes up what was read.
-   * Nothing is signed or sent here.
-   */
-  async prepareFollow(pubkey: string, action: FollowAction, pairing: string | null, signal?: AbortSignal): Promise<FollowPlan> {
-    const account = this.#followAccount(pairing);
-    const stop = this.#followSignal(signal);
-    try {
-      const { base, readFrom, sendTo } = await this.#readFollowList(account, stop.signal);
-      if (!this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
-      this.follows = followsOf(base);
-      return { pubkey, action, pairing, base, tags: changedTags(base, pubkey, action), count: followCount(base), readFrom, sendTo };
-    } finally { stop.done(); }
-  }
-
-  /**
-   * Follow or Unfollow, step two, once the viewer has confirmed: one change at a time per person
-   * (across this TV's windows); the phone signs exactly the new list (checked); the list is read
-   * again just before sending, and if a newer one has appeared nothing is sent; then it goes to
-   * the configured relays and the person's write relays. Done once a relay says OK: the high-water
-   * mark and the follows row take it up at once. A sign-out or another account at any point
-   * stops it (PairingChanged), and stops any sending not yet done.
-   */
-  async commitFollow(plan: FollowPlan, signal?: AbortSignal): Promise<FollowDone> {
-    const account = this.#followAccount(plan.pairing);
-    if (!plan.tags) throw new FollowRefused('Nothing to change');
-    const template = followListTemplate(plan.base, plan.tags, this.now());
-    if (!fitsPhoneSigning(template, account.pubkey)) throw new FollowRefused(TOO_BIG);
-    const owner = crypto.randomUUID();
-    if (!takeLock(this.storage, account.pubkey, owner, this.now())) throw new FollowRefused(BUSY);
-    const stop = this.#followSignal(signal);
-    try {
-      // Another window may have changed the list since it was read.
-      if (olderThanMark(this.storage, account.pubkey, plan.base)) throw new FollowRefused(CHANGED_MEANWHILE);
-      const event = await this.#signOnPhone(template, plan.pairing, stop.signal, false);
-      if (!signedAsAsked(event, template, account.pubkey)) throw new FollowRefused('Your phone signed something other than what was asked, so nothing was sent');
-      const again = await this.#readFollowList(account, stop.signal);
-      if (isNewerList(again.base, plan.base)) throw new FollowRefused(CHANGED_MEANWHILE);
-      if (stop.signal.aborted || !this.stillSignedIn(plan.pairing)) throw new PairingChanged('Signed-in account changed');
-      let result: PublishResult;
-      try { result = await this.#publish(event, uniqueRelays(plan.sendTo, again.sendTo), { signal: stop.signal }); }
-      catch { throw new FollowRefused(MAYBE_SAVED); }
-      if (stop.signal.aborted || !this.stillSignedIn(plan.pairing)) throw new PairingChanged('Signed-in account changed');
-      if (!result.ok.length) throw new FollowRefused(result.sent.length ? MAYBE_SAVED : NOT_SENT);
-      raiseMark(this.storage, account.pubkey, event);
-      this.follows = followsOf(event);
-      return plan.action === 'follow' ? 'followed' : 'unfollowed';
-    } finally {
-      stop.done();
-      dropLock(this.storage, account.pubkey, owner);
-    }
+  /** Follow or Unfollow, step two, once confirmed: the change, signed on the phone and sent (see follow-change.ts). */
+  commitFollow(plan: FollowPlan, signal?: AbortSignal): Promise<FollowDone> {
+    if (!FOLLOWING) return Promise.reject(new NotAllowed('Following is not in this version'));
+    return this.#follow.commit(plan, signal);
   }
 
   /** Has this TV told the viewer, once, that follow lists are public? */

@@ -20,7 +20,9 @@ export const POSTING_ONLY = ['Say something', 'Post to chat', 'Posted to chat', 
 /** Strings only the zaps' code holds. */
 export const ZAP_ONLY = ['/api/zap', 'receive zaps', 'Zapped', 'sign_event:9734', 'Approve the zap', 'Zap comment', 'Hide code'];
 /** Strings only Follow's code holds: with FOLLOWING on, the app must hold them. */
-export const FOLLOW_MARKERS = ['This updates your public Nostr follow list', 'Your list: ', 'sofa-live:follow-explained', 'sofa-live:follow-seen:'];
+export const FOLLOW_MARKERS = ['This updates your public Nostr follow list', 'Your list: ', 'sofa-live:follow-explained', 'sofa-live:follow-seen:', 'sofa-live-follow:'];
+/** Strings no build may hold: a standing permission to sign follow lists (each is approved on the phone). */
+export const NEVER = ['sign_event:3'];
 /** Strings the app itself must hold: it is really there. */
 export const APP_MARKERS = ['Hide adult streams', 'Sign in with Nostr', '/api/config'];
 
@@ -75,6 +77,7 @@ export function scanBuild(dir: string, flags: { CHAT_POSTING: boolean; ZAPS: boo
     const text = readFileSync(file, 'utf8');
     for (const s of POSTING_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (CHAT_POSTING is off)`);
     for (const s of ZAP_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (ZAPS is off)`);
+    for (const s of NEVER) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (never asked for)`);
   }
   return { problems, loaded: reachable.size };
 }

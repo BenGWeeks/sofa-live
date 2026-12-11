@@ -87,15 +87,18 @@ the app's connection in your signer app), then tell us.
 - **Only Follow signs, and only when you ask:** chat posting and zaps are built but locked off in this
   version (the build is scanned for them), and reactions are not built. The chat is read-only. Follow and
   Unfollow change your public follow list: each change is confirmed on the TV and approved on your phone,
-  and is refused rather than made to a list that couldn't be read in full, or one older than this TV has
-  seen.
+  and is refused rather than made to a list that couldn't be read in full, or one older than the newest
+  this TV has seen. One change at a time (a Web Lock across windows, also taken by sign-out), worked out
+  from the list read under that lock, never from what the question showed.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is
   sent) and the `x-sofa-live` header, which another site cannot add without a CORS preflight that is
   never answered. GET only.
-- **Relays fail closed:** `wss://` only, at most 8, and only the ones the server's config names. If the
-  config can't be read, the page contacts no relay at all. A `NOSTR_RELAYS` that is blank or has no
+- **Relays fail closed:** `wss://` only, at most 8, and only the ones the server's config names. The one
+  exception is Follow, only when you choose it: it also reads from (and sends your new list to) your
+  signer's relays and the relays your relay list says you write to (`wss://` on a public host only, at most
+  20). If the config can't be read, the page contacts no relay at all. A `NOSTR_RELAYS` that is blank or has no
   usable relay, or a `.env` that exists but can't be read, stops the server from starting.
 - **Untrusted events, checked and budgeted:** every event's signature is checked before it is used. Reads
   are capped (events per relay, characters, time, size of one message), chat and profiles are capped, and

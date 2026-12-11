@@ -5,10 +5,13 @@
    * list: N people, last changed …") so a wrong list would show; the first time, also that
    * follow lists are public. The question is bound to the pairing it was asked for, so a
    * sign-out or another account closes it. Then the app makes the one change, signed on the
-   * phone (see LiveApp.prepareFollow and commitFollow). Leaving the player after confirming
-   * still finishes it; a sign-out stops it, and then nothing is said for the old account.
+   * phone (see follow-change.ts). The first read belongs to this player and host: leaving (or
+   * another host) stops it, and no question is asked. Leaving the player after confirming still
+   * finishes the change; a sign-out stops it, and then nothing is said for the old account
+   * (except that a change already sent may not have been saved).
    */
-  import { app, FollowRefused, NotAllowed, PairingChanged } from '../../lib/app.svelte.ts';
+  import { onDestroy } from 'svelte';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -18,15 +21,19 @@
   const name = $derived(displayName(stream.host, app.profiles.get(stream.host)));
   const following = $derived(app.follows?.has(stream.host) ?? false);
   let busy = $state(false);
+  /** The first read, stopped when this player goes. */
+  const reading = new AbortController();
+  onDestroy(() => reading.abort(new FollowCancelled('Left the player')));
 
-  /** Say what went wrong, unless the account changed meanwhile (nothing is said for an old one). */
+  /** Say what went wrong, unless the account changed meanwhile (nothing is said for an old one, unless it may have been sent). */
   function sayWhy(e: unknown, pairing: string | null) {
-    if (app.pairing !== pairing) return;
-    if (e instanceof PairingChanged) app.toast('Cancelled, so nothing was changed', 'error');
+    if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { app.toast(e.message, 'error'); return; }
+    if (app.pairing !== pairing || reading.signal.aborted) return;
+    if (e instanceof PairingChanged || e instanceof FollowCancelled) app.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused || e instanceof NotAllowed || e instanceof SignatureRefused) app.toast(e.message, 'error');
     else if (e instanceof PairingOverBudget) app.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
     else if (e instanceof PairingCancelled) app.toast(`${e.message}, so nothing was changed`, 'error');
-    else app.toast('Your phone didn’t sign it, so nothing was changed. If it keeps refusing, sign out and sign in again on your phone', 'error');
+    else app.toast('Something went wrong, so nothing was changed. Try again', 'error');
   }
 
   async function ask() {
@@ -37,8 +44,9 @@
     const action = following ? 'unfollow' : 'follow';
     app.toast('Reading your follow list');
     try {
-      const plan = await app.prepareFollow(host, action, pairing);
-      if (app.pairing !== pairing) return;
+      const plan = await app.prepareFollow(host, action, pairing, reading.signal);
+      // Still this player, this host, this account: else no question (the viewer has moved on).
+      if (app.pairing !== pairing || reading.signal.aborted || stream.host !== host) return;
       if (!plan.tags) { app.toast(action === 'follow' ? `You already follow ${who}` : `You don’t follow ${who}`); return; }
       const verb = action === 'follow' ? 'Follow' : 'Unfollow';
       const first = !app.followExplained;

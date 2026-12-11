@@ -21,10 +21,12 @@
     // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
     if (!app.relays.length) { pairing = null; failed = 'no-answer'; return; }
     const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
-    mine.paired.then((paired) => {
+    mine.paired.then(async (paired) => {
       if (gone || pairing !== mine) return;
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
-      if (!app.signIn(paired)) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
+      const saved = await app.signIn(paired, () => !gone && pairing === mine);
+      if (gone || pairing !== mine) return;
+      if (!saved) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
       app.toast('Signed in', 'ok');
       app.router.closeDialog();
     }, () => {

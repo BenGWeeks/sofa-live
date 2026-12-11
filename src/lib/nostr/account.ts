@@ -5,17 +5,20 @@
  * keeps is a throwaway client key made for this pairing, the phone signer's public key and the
  * relays they talk over, and the person's public key. The pairing's one-time secret is dropped.
  *
- * Nothing is signed or posted until the person has said "Allow posting" once on the TV (that
- * approval is kept with the session), and each post is then approved on the phone. What may be
- * asked for depends on the build (shared/features.ts): with posting and zaps locked, only the
- * public key. Sign out forgets all of it: the session, the approval, the key.
+ * The signer is asked for the public key only (PERMISSIONS: no standing permission to sign
+ * anything, so the phone asks about each signature). A chat post or zap request (when a build
+ * has them) is signed only after "Allow posting" has been said once on the TV, kept with the
+ * session. A follow list (Follow / Unfollow, on in this version) is signed only through the
+ * app's own Follow path, after its confirmation on the TV. Sign out forgets all of it: the
+ * session, the approval, the key.
  *
  * Every talk with the phone (pairing, and each signature later) goes through a pool of its own
- * (pairingPool), held to the same limits as every other relay read: only the configured relays
- * (the signer can't move it to others: relay switching is off, and any other relay is refused),
- * a cap on messages, on the size of one message and on all characters taken in, and a time
- * limit. When it ends (done, cancelled, timed out, failed or over budget) the whole pool is
- * closed: every connection, every subscription.
+ * (pairingPool), held to limits: only the configured relays (the signer can't move it to others:
+ * relay switching is off, and any other relay is refused), a cap on messages, on the size of one
+ * message (larger while the phone signs: PHONE_MESSAGE_CHARS) and on all characters taken in,
+ * and a time limit. When it ends (done, cancelled, timed out, failed or over budget) the whole
+ * pool is closed: every connection, every subscription. Publishing uses a pool of its own too,
+ * which sends nothing once it is closed or the caller says it may not (checked before each send).
  */
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
 import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
@@ -148,11 +151,14 @@ export interface PairingPool {
 export interface PoolOptions {
   /** Told of everything sent (publishing: which relays the event went to). */
   onSend?: (url: string, data: string) => void;
+  /** Asked right before each send: false, and it is not sent (and onNotSent is told). */
+  maySend?: () => boolean;
+  onNotSent?: () => void;
   /** The most one message may be (default MAX_MESSAGE_CHARS; the signing pool takes PHONE_MESSAGE_CHARS). */
   maxMessageChars?: number;
 }
 
-export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
+export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, maySend, onNotSent, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
   const allowed = new Set(relays.filter(relayAllowed).map((r) => normalizeURL(r)));
   const sockets = new Set<WebSocket>();
   let messages = 0, chars = 0, over = false, closed = false;
@@ -170,6 +176,7 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
       const send = ws.send.bind(ws);
       ws.send = (data: Parameters<WebSocket['send']>[0]) => {
         if (closed) return;
+        if (maySend && !maySend()) { onNotSent?.(); return; }
         if (typeof data === 'string') onSend?.(ws.url, data);
         send(data);
       };
@@ -368,6 +375,8 @@ export interface PublishResult {
 export interface PublishOptions {
   /** Abort: nothing more is sent, and what is known so far is returned at once. */
   signal?: AbortSignal;
+  /** Asked right before each send (the account still the one it was signed for?): false stops it all, as an abort does. */
+  mayPublish?: () => boolean;
   /** Tests: a fake WebSocket. */
   WS?: typeof WebSocket;
 }
@@ -378,15 +387,16 @@ export type Publisher = (event: VerifiedEvent, relays: string[], options?: Publi
  * Send it to `relays` over a pool of its own, closed when every relay has answered (or after
  * 10 s), or as soon as `signal` aborts: then nothing more is sent.
  */
-export const publishToRelays: Publisher = async (event, relays, { signal, WS } = {}) => {
+export const publishToRelays: Publisher = async (event, relays, { signal, WS, mayPublish } = {}) => {
   const targets = relays.filter(relayAllowed);
   const ok: string[] = [], failed: string[] = [];
   const sent = new Set<string>();
   const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
   const result = () => ({ ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))) });
-  if (signal?.aborted) return { ok: [], failed: targets, sent: [] };
-  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy });
-  const stopped = new Promise<void>((resolve) => signal?.addEventListener('abort', () => { close(); resolve(); }, { once: true }));
+  if (signal?.aborted || (mayPublish && !mayPublish())) return { ok: [], failed: targets, sent: [] };
+  let stop = () => undefined as void;
+  const stopped = new Promise<void>((resolve) => { stop = () => { close(); resolve(); }; signal?.addEventListener('abort', stop, { once: true }); });
+  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy, maySend: mayPublish, onNotSent: () => stop() });
   try {
     const each = pool.publish(targets, event, { maxWait: 10_000 }).map((p, i) => p.then(() => { ok.push(targets[i]!); }, () => { failed.push(targets[i]!); }));
     await Promise.race([Promise.all(each), stopped]);
