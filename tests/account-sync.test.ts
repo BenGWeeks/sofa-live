@@ -7,7 +7,7 @@
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false, FOLLOWING: false }));
 
 import { LiveApp, PairingChanged } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, pairingId, type Account } from '../src/lib/nostr/account.ts';

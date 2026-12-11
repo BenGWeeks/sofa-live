@@ -7,7 +7,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: true }));
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: true, FOLLOWING: false }));
 
 import { resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, PERMISSIONS } from '../src/lib/nostr/account.ts';

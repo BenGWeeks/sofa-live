@@ -22,7 +22,7 @@ import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type 
 import { BunkerSigner, createNostrConnectURI } from 'nostr-tools/nip46';
 import * as nip44 from 'nostr-tools/nip44';
 import { bytesToHex, hexToBytes, normalizeURL } from 'nostr-tools/utils';
-import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
 import { MAX_MESSAGE_CHARS, relayAllowed, signedEvent } from './reader.ts';
 
 /** The session with the phone: no secret of the person's in here. */
@@ -44,7 +44,7 @@ export interface Account {
 
 export const ACCOUNT_KEY = 'sofa-live:account';
 /** What is asked of the signer: the public key, and signatures only for what this build can post. */
-export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
+export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : []), ...(FOLLOWING ? ['sign_event:3'] : [])];
 const HEX64 = /^[0-9a-f]{64}$/;
 /** NIP-46 messages. */
 const NOSTR_CONNECT = 24133;

@@ -16,12 +16,17 @@ export function parseFollows(events: Event[], user: string, now: number, verify:
   const lists = events.filter((e) => e.kind === 3 && e.pubkey === user && e.created_at <= now + 300).sort((a, b) => b.created_at - a.created_at);
   for (const e of lists) {
     if (!verify(e)) continue;
-    const follows = new Set<string>();
-    for (const t of e.tags) {
-      if (t[0] === 'p' && HEX64.test(t[1] ?? '')) follows.add(t[1]!);
-      if (follows.size >= MAX_FOLLOWS) break;
-    }
-    return follows;
+    return followsOf(e);
   }
   return null;
+}
+
+/** The keys a (checked) follow list follows. */
+export function followsOf(list: Pick<Event, 'tags'>): Set<string> {
+  const follows = new Set<string>();
+  for (const t of list.tags) {
+    if (t[0] === 'p' && HEX64.test(t[1] ?? '')) follows.add(t[1]!);
+    if (follows.size >= MAX_FOLLOWS) break;
+  }
+  return follows;
 }

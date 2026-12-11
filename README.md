@@ -54,6 +54,10 @@ only. Nothing is posted, zapped or reacted to from the TV.
   app (Amber, for example). The TV gets your public key, to read your follow list, and keeps the
   session with your phone (as Sofa Podcasts does), so a build with posting unlocked can ask your
   phone to sign. It never holds a private key.
+- **Follow / Unfollow:** signed in, the player's **Follow** button (**Unfollow** if you follow
+  them) changes your Nostr follow list for the stream's host. Only for a proven host (the one who
+  signed the announcement, or a named host with NIP-53's proof, as zaps), and never yourself. See
+  Follow below for how it keeps the rest of your list safe.
 - **Settings → Hide adult streams:** on unless you switch it off (it asks first). Off, streams
   marked for adults are listed with an 18+ tag. Kept on this TV only. Switched on while the
   player is open (here or in another window), Channel Up and Down skip the hidden streams, going
@@ -62,7 +66,7 @@ only. Nothing is posted, zapped or reacted to from the TV.
   straight back to Home, closing any dialog on the way. If this TV's storage
   won't take the change, nothing changes and it says "Couldn't save this setting".
 
-## Posting and zaps (locked off in this version)
+## Posting and zaps (locked off in this version; Follow is on)
 
 Both are built, and both are off: `CHAT_POSTING` and `ZAPS` in `shared/features.ts` are `false`,
 as constants, so nothing at run time (no `.env`, storage or link) can switch them on. The build
@@ -73,6 +77,40 @@ so it refuses on its own any kind whose flag is off (chat 1311, zap requests 973
 session approved by a test build. Ben approves
 turning each on, in a release of its own. `npm run build:unlocked` builds a test copy with both
 on, into `dist-unlocked/` (for screenshots and trying it; never installed).
+
+**Follow is on** in this version: `FOLLOWING` in `shared/features.ts` is `true` (Ben approved
+it). The signer is asked for `get_public_key` and `sign_event:3` only, and the signing code takes
+kind 3 (follow lists) and still refuses 1311 and 9734. `npm run check` fails a build where
+`FOLLOWING` isn't `true` or Follow's code is missing, as well as one holding any chat or zap
+string.
+
+### Follow
+
+A follow list (kind 3) is one event holding everyone you follow, so a change replaces the whole
+list. Other apps that get this wrong wipe people's lists. Sofa Live changes it like this:
+
+1. **Asks first:** "Follow <name>? This updates your public Nostr follow list.", with Follow and
+   Cancel (the same for Unfollow). The first time on this TV it also says that follow lists on
+   Nostr are public. The question is bound to the pairing: a sign-out or another account closes
+   it.
+2. **Reads your newest list, fresh:** from every configured relay and your signer's relays, each
+   on its own, until it says it has sent everything (EOSE) or the time runs out. The newest with a
+   good signature counts (by `created_at`, then the lower id). If no relay has a list, or fewer
+   than half answer, it says "Couldn't load your follow list, so nothing was changed" and stops:
+   it never makes a list from nothing.
+3. **Makes one change:** Follow adds one `p` tag at the end; Unfollow takes out that person's
+   `p` tag. Every other tag stays exactly as it was, in order (other people with their relay
+   hints and petnames, hashtags, `a` tags, anything it doesn't know), and so does the content
+   (some apps keep relays there). Following someone you already follow, or unfollowing someone
+   you don't, changes nothing and sends nothing. The new list is dated after the one it
+   replaces, even if the TV's clock is behind.
+4. **Your phone signs it,** and what comes back must be exactly that list, from you, or it is not
+   sent. It needs no "Allow posting": the question in step 1 is the consent, each time.
+5. **Sends it** to the configured relays. It says it's done only if at least one relay took it;
+   then the button and the From people you follow row change at once.
+
+A sign-out or account change at any point (while reading, or while your phone asks) stops it,
+and nothing is sent.
 
 Both need you signed in, and **Allow posting** said once on the TV (Settings, or the first
 time): posts on Nostr are public and permanent. That approval belongs to the pairing: a new
@@ -258,10 +296,15 @@ Everything from a relay or a stream host is untrusted.
     zap invoice, POST, JSON, at most 32 KB, when unlocked).
 - **No secrets:** none in the repo, and none needed. Signing in keeps, in this app's browser
   storage: your public key, a throwaway client key made for that pairing (it only identifies the
-  TV to your phone), your signer's public key and relays, and whether posting is allowed. The
+  TV to your phone), your signer's public key and relays, whether posting is allowed, and whether
+  this TV has told you follow lists are public. The
   pairing's one-time secret is dropped. Never a private key of yours.
 - **Posting is off in this version:** chat posting and zaps are locked off (see Posting and
-  zaps).
+  zaps). The one thing this version can sign is your follow list, when you choose Follow or
+  Unfollow and confirm it on the TV and the phone.
+- **Privacy of Follow:** follow lists on Nostr are public: anyone can see who you follow, and
+  when you follow someone from this TV they can see it too. Reading your list sends only your
+  public key to the relays (as the follows row already does).
 - **Family TV:** streams marked for adults are left out. That means a NIP-36 `content-warning`, an
   `nsfw`-style tag (any of the event's tags, not only the few shown), or 🔞 in the title.
 

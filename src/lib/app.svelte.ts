@@ -8,18 +8,20 @@
  * have chosen private ones, and the signed-in key would be asked about on the wrong relays).
  */
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
-import { CHAT_POSTING, ZAPS } from '../../shared/features.ts';
+import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../shared/features.ts';
+import { normalizeURL } from 'nostr-tools/utils';
+import { changedTags, FOLLOW_LIST_KIND, followListTemplate, newestFollowList, type FollowAction } from './live/follow-edit.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
-import { followFilter, parseFollows } from './live/follows.ts';
+import { followFilter, followsOf, parseFollows } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signedAsAsked, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
 import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from './settings.ts';
-import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
+import { relayAllowed, signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
 import { LivePlayer, realHls, type HlsFactory } from './player/live-player.svelte.ts';
 
 /** How often Home asks the relays again. */
@@ -58,7 +60,16 @@ export class PairingChanged extends Error {}
 /** Posting hasn't been allowed (Settings, or the first post, asks). */
 export class NotAllowed extends Error {}
 /** The kinds this build may ask the phone to sign: chat (1311) and zap requests (9734), each only if unlocked. */
-const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
+const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : []), ...(FOLLOWING ? [FOLLOW_LIST_KIND] : [])]);
+/** A follow list change has its own consent (confirmed each time); posts need "Allow posting" first. */
+const needsApproval = (kind: number): boolean => kind !== FOLLOW_LIST_KIND;
+
+/** A Follow or Unfollow that changed nothing, and why (said to the viewer as it is). */
+export class FollowRefused extends Error {}
+export const NO_FOLLOW_LIST = 'Couldn’t load your follow list, so nothing was changed';
+export type FollowDone = 'followed' | 'unfollowed' | 'already-following' | 'not-following';
+/** Set once the viewer has been told, the first time, that follow lists are public. */
+export const FOLLOW_EXPLAINED_KEY = 'sofa-live:follow-explained';
 
 /** How a sign-out went: done; storage wouldn't forget it; or another account is signed in by now. */
 export type SignOutResult = 'signed-out' | 'not-forgotten' | 'changed';
@@ -449,7 +460,7 @@ export class LiveApp {
     this.reconcileAccount();
     const account = this.account;
     if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
-    if (!this.approved) throw new NotAllowed('Posting isn’t allowed yet');
+    if (needsApproval(template.kind) && !this.approved) throw new NotAllowed('Posting isn’t allowed yet');
     const mine = new AbortController();
     const stop = () => mine.abort(signal?.reason);
     if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
@@ -457,7 +468,7 @@ export class LiveApp {
     try {
       const event = await this.#phone(account, template, { relays: this.relays, signal: mine.signal });
       this.reconcileAccount();
-      if (!this.stillSignedIn(pairing) || !this.approved || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
+      if (!this.stillSignedIn(pairing) || (needsApproval(template.kind) && !this.approved) || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
       return event;
     } finally {
       this.#signing.delete(mine);
@@ -472,6 +483,53 @@ export class LiveApp {
     const event = await this.sign(template, pairing, signal);
     if (signal?.aborted || !this.stillSignedIn(pairing)) throw new PairingChanged('Cancelled');
     return this.#publish(event, this.relays);
+  }
+
+  /**
+   * Follow or Unfollow `pubkey` (FOLLOWING), for the pairing the confirmation was opened with.
+   * The newest follow list is read first, from every configured relay and the signer's: none
+   * found, or fewer than half of those relays answering, and nothing is changed. Then exactly
+   * one change, signed on the phone (checked to be exactly what was asked), sent to the
+   * configured relays: done once at least one takes it, and the follows row follows at once.
+   * A sign-out or another account meanwhile cancels it (PairingChanged).
+   */
+  async changeFollow(pubkey: string, action: FollowAction, pairing: string | null, signal?: AbortSignal): Promise<FollowDone> {
+    if (!FOLLOWING) throw new NotAllowed('Following is not in this version');
+    this.reconcileAccount();
+    const account = this.account;
+    if (!account || !this.stillSignedIn(pairing)) throw new PairingChanged('Signed-in account changed');
+    if (!account.session) throw new FollowRefused('Sign out and sign in again to follow from this TV');
+    const cancelled = () => signal?.aborted || !this.stillSignedIn(pairing);
+    const relays = [...new Map([...this.relays, ...account.session.bunker.relays].filter(relayAllowed).map((r) => [normalizeURL(r), r])).values()];
+    if (!relays.length) throw new FollowRefused(NO_FOLLOW_LIST);
+    // Each relay on its own: its end of stored events (EOSE) is what counts as an answer.
+    const reads = await Promise.allSettled(relays.map((r) => this.reader.query([r], followFilter(account.pubkey), { maxEventsPerRelay: 4, maxChars: 4_000_000, signal })));
+    if (cancelled()) throw new PairingChanged('Cancelled');
+    const answered = reads.filter((r) => r.status === 'fulfilled' && r.value.complete).length;
+    const list = newestFollowList(reads.flatMap((r) => (r.status === 'fulfilled' ? r.value.events : [])), account.pubkey, this.verify);
+    if (!list || answered * 2 < relays.length) throw new FollowRefused(NO_FOLLOW_LIST);
+    const tags = changedTags(list, pubkey, action);
+    if (!tags) {
+      this.follows = followsOf(list);
+      return action === 'follow' ? 'already-following' : 'not-following';
+    }
+    const template = followListTemplate(list, tags, this.now());
+    const event = await this.sign(template, pairing, signal);
+    if (!signedAsAsked(event, template, account.pubkey)) throw new FollowRefused('Your phone signed something other than what was asked, so nothing was sent');
+    if (cancelled()) throw new PairingChanged('Cancelled');
+    const { ok } = await this.#publish(event, this.relays);
+    if (!ok.length) throw new FollowRefused('No relay took the change, so your follow list is as it was');
+    if (this.stillSignedIn(pairing)) this.follows = followsOf(event);
+    return action === 'follow' ? 'followed' : 'unfollowed';
+  }
+
+  /** Has this TV told the viewer, once, that follow lists are public? */
+  get followExplained(): boolean {
+    try { return this.storage.getItem(FOLLOW_EXPLAINED_KEY) === '1'; } catch { return false; }
+  }
+
+  followIsExplained(): void {
+    try { this.storage.setItem(FOLLOW_EXPLAINED_KEY, '1'); } catch { /* told again next time */ }
   }
 
   /** Settings → Hide adult streams. */

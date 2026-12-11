@@ -5,7 +5,7 @@
    */
   import { onMount } from 'svelte';
   import { app, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
-  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
@@ -51,7 +51,7 @@
       {:else}
         <p>Scan this with your signer app (Amber, for example), then approve on your phone.</p>
       {/if}
-      <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
+      <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : FOLLOWING ? 'Sofa Live uses your public key to show streams from people you follow. It changes your follow list only when you choose Follow or Unfollow, and your phone approves each change. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}

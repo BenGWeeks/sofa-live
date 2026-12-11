@@ -1,0 +1,149 @@
+/**
+ * The Follow button in the player, as this version ships it (FOLLOWING on, chat posting and zaps
+ * off): a proven host only, signed in only; asked first (the first time, that follow lists are
+ * public); a sign-out or another account while asking closes the question. The phone, relays and
+ * publishing are fakes: nothing is posted.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
+import { signedEvent } from '../src/lib/nostr/reader.ts';
+import App from '../src/ui/App.svelte';
+import { FakeHls, fakeFactory } from './fake-hls.ts';
+import { FakeReader, followsEvent, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
+
+const host = person(), friend = person(), me = person(), service = person(), other = person();
+const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
+
+let app: LiveApp;
+let reader: FakeReader;
+let component: Record<string, unknown> | null = null;
+let store: Map<string, string>;
+const signed: EventTemplate[] = [];
+const sent: unknown[] = [];
+
+async function start({ signedIn = true } = {}) {
+  store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
+  reader = new FakeReader([
+    liveEvent(host, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
+    // Names the goat farmer as its host, who never agreed (no proof).
+    liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
+    profileEvent(host, { name: 'Goat Farmer' }),
+    followsEvent(me, [friend.pk]),
+  ]);
+  app = resetApp({
+    reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
+    now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
+    phone: async (_account, template) => { signed.push(structuredClone(template)); return finalizeEvent(structuredClone(template), me.sk); },
+    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [] }; },
+  });
+  component = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
+  if (signedIn) await vi.waitFor(() => expect(app.follows?.has(friend.pk)).toBe(true));
+}
+
+const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
+const click = (el: Element | null) => { expect(el, 'button').toBeTruthy(); (el as HTMLElement).click(); flushSync(); };
+const buttonNamed = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === text) ?? null;
+const dialogText = () => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.textContent ?? '';
+const toasts = () => app.toasts.map((t) => t.text);
+
+async function openPlayer(key: string) {
+  click(document.querySelector(`[data-key="live:${key}"]`));
+  await vi.waitFor(() => expect($('play')).toBeTruthy());
+}
+
+beforeEach(() => {
+  const rect = { left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 } as DOMRect;
+  Element.prototype.getBoundingClientRect = () => rect;
+  Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+  Element.prototype.scrollTo = () => undefined;
+  HTMLMediaElement.prototype.play = () => Promise.resolve();
+  HTMLMediaElement.prototype.pause = () => undefined;
+  HTMLMediaElement.prototype.load = () => undefined;
+  history.replaceState(null, '');
+  signed.length = 0; sent.length = 0;
+});
+
+afterEach(() => {
+  if (component) unmount(component);
+  component = null;
+  app?.stop();
+  FakeHls.made = [];
+  document.body.innerHTML = '';
+});
+
+describe('the Follow button', () => {
+  it('Follow: asked first, the first time also that follow lists are public; then one change, and the button says Unfollow', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    expect($('follow')!.textContent!.trim()).toBe('Follow');
+    click($('follow'));
+    expect(dialogText()).toContain('Follow Goat Farmer?');
+    expect(dialogText()).toContain('This updates your public Nostr follow list.');
+    expect(dialogText()).toContain('Follow lists on Nostr are public');
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(signed).toHaveLength(1);
+    expect(signed[0]!.tags).toEqual([['p', friend.pk], ['p', host.pk]]);
+    expect(sent).toHaveLength(1);
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+    // Told once: the next question is the short one.
+    expect(store.get(FOLLOW_EXPLAINED_KEY)).toBe('1');
+    reader.events.push(finalizeEvent({ kind: 3, created_at: NOW + 1, tags: [['p', friend.pk], ['p', host.pk]], content: '' }, me.sk));
+    click($('follow'));
+    expect(dialogText()).toContain('Unfollow Goat Farmer?');
+    expect(dialogText()).toContain('This updates your public Nostr follow list.');
+    expect(dialogText()).not.toContain('Follow lists on Nostr are public');
+  });
+
+  it('Cancel changes nothing, and asks nothing of the phone', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    click(buttonNamed('Cancel'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    expect(reader.queries.filter((q) => q.some((f) => f.kinds?.includes(3)))).toHaveLength(1); // the sign-in read only
+  });
+
+  it('only for a proven host: a stream naming the host without a proof has no Follow', async () => {
+    await start();
+    await openPlayer(`${service.pk}:c`);
+    expect($('follow')).toBeNull();
+  });
+
+  it('only when signed in', async () => {
+    await start({ signedIn: false });
+    await openPlayer(`${host.pk}:a`);
+    expect($('follow')).toBeNull();
+  });
+
+  it('another account while asking: the question closes, and nothing is signed or sent', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    expect(dialogText()).toContain('Follow Goat Farmer?');
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: other.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null }));
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(dialogText()).not.toContain('Follow Goat Farmer?'));
+    expect(toasts()).toContain('Signed-in account changed');
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('no list on the relays: says so, and nothing is signed or sent', async () => {
+    await start();
+    reader.events = reader.events.filter((e) => e.kind !== 3);
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Couldn’t load your follow list, so nothing was changed'));
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+});
