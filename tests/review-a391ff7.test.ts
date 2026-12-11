@@ -10,7 +10,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false, FOLLOWING: true }));
 // The phone answers the QR code at once (the real pairing is tested in pairing.test.ts).
 vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/lib/nostr/account.ts')>();

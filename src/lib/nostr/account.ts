@@ -5,17 +5,20 @@
  * keeps is a throwaway client key made for this pairing, the phone signer's public key and the
  * relays they talk over, and the person's public key. The pairing's one-time secret is dropped.
  *
- * Nothing is signed or posted until the person has said "Allow posting" once on the TV (that
- * approval is kept with the session), and each post is then approved on the phone. What may be
- * asked for depends on the build (shared/features.ts): with posting and zaps locked, only the
- * public key. Sign out forgets all of it: the session, the approval, the key.
+ * The signer is asked for the public key only (PERMISSIONS: no standing permission to sign
+ * anything, so the phone asks about each signature). A chat post or zap request (when a build
+ * has them) is signed only after "Allow posting" has been said once on the TV, kept with the
+ * session. A follow list (Follow / Unfollow, on in this version) is signed only through the
+ * app's own Follow path, after its confirmation on the TV. Sign out forgets all of it: the
+ * session, the approval, the key.
  *
  * Every talk with the phone (pairing, and each signature later) goes through a pool of its own
- * (pairingPool), held to the same limits as every other relay read: only the configured relays
- * (the signer can't move it to others: relay switching is off, and any other relay is refused),
- * a cap on messages, on the size of one message and on all characters taken in, and a time
- * limit. When it ends (done, cancelled, timed out, failed or over budget) the whole pool is
- * closed: every connection, every subscription.
+ * (pairingPool), held to limits: only the configured relays (the signer can't move it to others:
+ * relay switching is off, and any other relay is refused), a cap on messages, on the size of one
+ * message (larger while the phone signs: PHONE_MESSAGE_CHARS) and on all characters taken in,
+ * and a time limit. When it ends (done, cancelled, timed out, failed or over budget) the whole
+ * pool is closed: every connection, every subscription. Publishing uses a pool of its own too,
+ * which sends nothing once it is closed or the caller says it may not (checked before each send).
  */
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
 import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
@@ -44,6 +47,7 @@ export interface Account {
 
 export const ACCOUNT_KEY = 'sofa-live:account';
 /** What is asked of the signer: the public key, and signatures only for what this build can post. */
+// No standing permission for follow lists (kind 3): the phone asks about each change.
 export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
 const HEX64 = /^[0-9a-f]{64}$/;
 /** NIP-46 messages. */
@@ -120,6 +124,19 @@ export const PAIRING_MAX_CHARS = 400_000;
 /** The relays a pairing uses: the first few configured. */
 export const PAIRING_RELAYS = 3;
 
+/** NIP-44's largest message (bytes of plaintext), as signers implement it. */
+export const NIP44_MAX_BYTES = 65_535;
+/** The characters of a NIP-46 message's encrypted content for `bytes` of plaintext: base64 of version, nonce, length, padded text and MAC. */
+export const encryptedChars = (bytes: number): number => 4 * Math.ceil((1 + 32 + 2 + nip44.v2.utils.calcPaddedLen(bytes) + 32) / 3);
+/** The kind 24133 event around that content, inside a relay's ["EVENT", sub, …] message (generous). */
+export const NIP46_WRAPPING_CHARS = 1000;
+/**
+ * The most one relay message may be while the phone signs: the largest answer NIP-44 can carry
+ * (a follow list of about 850 people). Only the signing pool takes this much; every other
+ * reader keeps MAX_MESSAGE_CHARS. Three relays sending it once each is still within PAIRING_MAX_CHARS.
+ */
+export const PHONE_MESSAGE_CHARS = encryptedChars(NIP44_MAX_BYTES) + NIP46_WRAPPING_CHARS;
+
 export interface PairingPool {
   pool: AbstractSimplePool;
   /** Close every connection the pool has made, and any it is making. */
@@ -131,7 +148,19 @@ export interface PairingPool {
  * budget (or one message too big, or not text), `onOverBudget` is called and the caller closes it.
  * `WS`: tests give a fake.
  */
-export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket): PairingPool {
+export interface PoolOptions {
+  /** Told of everything sent (publishing: which relays the event went to). */
+  onSend?: (url: string, data: string) => void;
+  /** Told of every message received within the budget. */
+  onReceive?: (url: string, data: string) => void;
+  /** Asked right before each send: false, and it is not sent (and onNotSent is told). */
+  maySend?: () => boolean;
+  onNotSent?: () => void;
+  /** The most one message may be (default MAX_MESSAGE_CHARS; the signing pool takes PHONE_MESSAGE_CHARS). */
+  maxMessageChars?: number;
+}
+
+export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, onReceive, maySend, onNotSent, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
   const allowed = new Set(relays.filter(relayAllowed).map((r) => normalizeURL(r)));
   const sockets = new Set<WebSocket>();
   let messages = 0, chars = 0, over = false, closed = false;
@@ -145,11 +174,20 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
       if (closed) { try { ws.close(); } catch { /* not open */ } }
       sockets.add(ws);
       ws.addEventListener('close', () => sockets.delete(ws));
+      // Once closed (given up, or cancelled), nothing more is sent: dropped, as a closed socket would.
+      const send = ws.send.bind(ws);
+      ws.send = (data: Parameters<WebSocket['send']>[0]) => {
+        if (closed) return;
+        if (maySend && !maySend()) { onNotSent?.(); return; }
+        if (typeof data === 'string') onSend?.(ws.url, data);
+        send(data);
+      };
       ws.addEventListener('message', (m: MessageEvent) => {
         if (over || closed) { m.stopImmediatePropagation(); return; }
         const size = typeof m.data === 'string' ? m.data.length : Infinity;
         chars += Math.max(64, size);
-        if (size > MAX_MESSAGE_CHARS || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); }
+        if (size > maxMessageChars || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); return; }
+        if (typeof m.data === 'string') onReceive?.(ws.url, m.data);
       });
     }
   }
@@ -315,7 +353,7 @@ export const signOnPhone: PhoneSigner = async (account, template, { relays, sign
   const stop = () => abort.abort(signal?.reason instanceof Error ? signal.reason : new PairingCancelled('Cancelled'));
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
   const timer = setTimeout(() => abort.abort(new PairingCancelled('No answer from your phone')), timeoutMs);
-  const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS);
+  const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS, { maxMessageChars: PHONE_MESSAGE_CHARS });
   const signer = BunkerSigner.fromBunker(hexToBytes(session.clientSecret), { pubkey: session.bunker.pubkey, relays: use, secret: null }, { pool, timeout: timeoutMs });
   try {
     const event = await untilAborted(signer.signEvent(template), abort.signal);
@@ -329,18 +367,62 @@ export const signOnPhone: PhoneSigner = async (account, template, { relays, sign
   }
 };
 
-export interface PublishResult { ok: string[]; failed: string[] }
+export interface PublishResult {
+  /** Relays that said OK. */
+  ok: string[];
+  /** Relays that refused it, didn't answer, or weren't reached. */
+  failed: string[];
+  /** Relays it was written to (an OK or not): none means it never left this TV. */
+  sent: string[];
+  /** Relays that answered OK false (refused it, as opposed to no answer at all). */
+  rejected?: string[];
+}
+export interface PublishOptions {
+  /** Abort: nothing more is sent, and what is known so far is returned at once. */
+  signal?: AbortSignal;
+  /** Asked right before each send (the account still the one it was signed for?): false stops it all, as an abort does. */
+  mayPublish?: () => boolean;
+  /** Tests: a fake WebSocket. */
+  WS?: typeof WebSocket;
+}
 /** Sending a signed event to the relays (tests give a fake). */
-export type Publisher = (event: VerifiedEvent, relays: string[], WS?: typeof WebSocket) => Promise<PublishResult>;
+export type Publisher = (event: VerifiedEvent, relays: string[], options?: PublishOptions) => Promise<PublishResult>;
 
-/** Send it to the configured relays over a pool of its own, closed when every relay has answered (or after 10 s). */
-export const publishToRelays: Publisher = async (event, relays, WS) => {
+/**
+ * Send it to `relays` over a pool of its own, closed when every relay has answered (or after
+ * 10 s), or as soon as `signal` aborts: then nothing more is sent.
+ */
+export const publishToRelays: Publisher = async (event, relays, { signal, WS, mayPublish } = {}) => {
   const targets = relays.filter(relayAllowed);
-  const { pool, close } = pairingPool(targets, () => close(), WS);
+  const ok: string[] = [], failed: string[] = [];
+  const sent = new Set<string>();
+  const refused = new Set<string>();
+  /** OK false "duplicate:": the relay already has it, which is as good as OK. */
+  const has = new Set<string>();
+  const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
+  // An explicit OK false for this event; a duplicate is no refusal: the relay has it (as good as OK).
+  const answeredBy = (url: string, data: string) => {
+    if (!data.includes('"OK"') || !data.includes(event.id)) return;
+    try {
+      const m = JSON.parse(data) as unknown[];
+      if (!Array.isArray(m) || m[0] !== 'OK' || m[1] !== event.id || m[2] !== false) return;
+      if (typeof m[3] === 'string' && m[3].startsWith('duplicate:')) has.add(normalizeURL(url)); else refused.add(normalizeURL(url));
+    } catch { /* not an OK */ }
+  };
+  const result = () => {
+    const good = targets.filter((t) => ok.includes(t) || has.has(normalizeURL(t)));
+    return {
+      ok: good, failed: targets.filter((t) => !good.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))),
+      rejected: targets.filter((t) => !good.includes(t) && refused.has(normalizeURL(t))),
+    };
+  };
+  if (signal?.aborted || (mayPublish && !mayPublish())) return { ok: [], failed: targets, sent: [], rejected: [] };
+  let stop = () => undefined as void;
+  const stopped = new Promise<void>((resolve) => { stop = () => { close(); resolve(); }; signal?.addEventListener('abort', stop, { once: true }); });
+  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy, onReceive: answeredBy, maySend: mayPublish, onNotSent: () => stop() });
   try {
-    const results = await Promise.allSettled(pool.publish(targets, event, { maxWait: 10_000 }));
-    const ok: string[] = [], failed: string[] = [];
-    results.forEach((r, i) => (r.status === 'fulfilled' ? ok : failed).push(targets[i]!));
-    return { ok, failed };
+    const each = pool.publish(targets, event, { maxWait: 10_000 }).map((p, i) => p.then(() => { ok.push(targets[i]!); }, () => { failed.push(targets[i]!); }));
+    await Promise.race([Promise.all(each), stopped]);
+    return result();
   } finally { close(); }
 };

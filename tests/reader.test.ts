@@ -100,4 +100,20 @@ describe('reading relays, within budgets', () => {
     expect(eventShaped({ ...e, tags: [[1]] })).toBe(false);
     expect(eventShaped(null)).toBe(false);
   });
+
+  it('counts what it drops (not an event, too many tags), and only a real EOSE as one', async () => {
+    const e = liveEvent(alice);
+    const manyTags = { ...e, tags: Array.from({ length: 2500 }, () => ['t', 'x']) };
+    const run = (msgs: (sub: string) => unknown[], options = {}) => {
+      const { WS } = fakeSockets({ 'wss://one.example.org': msgs });
+      return new SocketReader(WS).query(['wss://one.example.org'], [{}], { maxWaitMs: 1000, ...options });
+    };
+    expect(await run((sub) => [['EVENT', sub, { not: 'an event' }], ['EOSE', sub]])).toMatchObject({ dropped: 1, eose: 1, events: [] });
+    // Over the tag cap: dropped and counted; within a cap raised for the question, taken.
+    expect(await run((sub) => [['EVENT', sub, manyTags], ['EOSE', sub]])).toMatchObject({ dropped: 1, events: [] });
+    expect((await run((sub) => [['EVENT', sub, manyTags], ['EOSE', sub]], { maxTags: 30_000 })).events).toHaveLength(1);
+    // Its event budget reached: finished, but that is not the relay saying it has sent everything.
+    const cut = await run((sub) => [['EVENT', sub, e], ['EVENT', sub, e], ['EVENT', sub, e]], { maxEventsPerRelay: 2 });
+    expect(cut).toMatchObject({ complete: true, eose: 0 });
+  });
 });

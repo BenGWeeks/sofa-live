@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
-  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { app, SAVE_FAILED, sayHowApprovalWent, sayHowSignOutWent } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
@@ -63,7 +63,7 @@
     <div class="item">
       <div>
         <h3>{pubkey ? `Signed in as ${name}` : 'Not signed in'}</h3>
-        <p class="muted small">{pubkey ? (POSTS ? 'Your follow list puts streams from people you follow first. Sofa Live posts only when you choose to, and your phone approves each post.' : 'Read-only: your follow list puts streams from people you follow first. Sofa Live never posts.') : 'Sign in with your phone’s signer app to see streams from people you follow first. Optional.'}</p>
+        <p class="muted small">{pubkey ? (POSTS ? 'Your follow list puts streams from people you follow first. Sofa Live posts only when you choose to, and your phone approves each post.' : FOLLOWING ? 'Your follow list puts streams from people you follow first. Sofa Live changes it only when you choose Follow or Unfollow in the player, and your phone approves each change.' : 'Read-only: your follow list puts streams from people you follow first. Sofa Live never posts.') : 'Sign in with your phone’s signer app to see streams from people you follow first. Optional.'}</p>
       </div>
       <div class="row">
         {#if POSTS && pubkey && app.account?.session && !app.approved}<button class="btn" data-focusable data-key="allow-posting" onclick={allowPosting}>Allow posting</button>{/if}

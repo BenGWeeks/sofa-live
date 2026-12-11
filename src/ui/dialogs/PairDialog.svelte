@@ -5,7 +5,7 @@
    */
   import { onMount } from 'svelte';
   import { app, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
-  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
@@ -21,10 +21,12 @@
     // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
     if (!app.relays.length) { pairing = null; failed = 'no-answer'; return; }
     const mine = pairing = startPairing({ relays: app.relays, appName: 'Sofa Live' });
-    mine.paired.then((paired) => {
+    mine.paired.then(async (paired) => {
       if (gone || pairing !== mine) return;
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
-      if (!app.signIn(paired)) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
+      const saved = await app.signIn(paired, () => !gone && pairing === mine);
+      if (gone || pairing !== mine) return;
+      if (!saved) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
       app.toast('Signed in', 'ok');
       app.router.closeDialog();
     }, () => {
@@ -51,7 +53,7 @@
       {:else}
         <p>Scan this with your signer app (Amber, for example), then approve on your phone.</p>
       {/if}
-      <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
+      <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : FOLLOWING ? 'Sofa Live uses your public key to show streams from people you follow. It changes your follow list only when you choose Follow or Unfollow, and your phone approves each change. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}

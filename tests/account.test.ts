@@ -8,7 +8,7 @@ function memory() {
 }
 
 describe('signing in', () => {
-  it('with posting and zaps locked, asks the signer for the public key and nothing else', () => {
+  it('with posting and zaps locked, asks the signer for the public key and nothing else (Follow asks the phone each time)', () => {
     expect(PERMISSIONS).toEqual(['get_public_key']);
     const uri = pairingUri(generateSecretKey(), 'abc', { relays: ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.snort.social'], appName: 'Sofa Live' });
     expect(uri.startsWith('nostrconnect://')).toBe(true);

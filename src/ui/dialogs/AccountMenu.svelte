@@ -3,7 +3,7 @@
    * The account menu, dropped down from the account button: who is signed in (shown, not
    * focusable), what that is used for, and Sign out. Back closes it.
    */
-  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { app, sayHowSignOutWent } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import { shortNpub } from '../../lib/nostr/text.ts';
@@ -39,6 +39,7 @@
     </div>
     <p class="muted small">{POSTS
       ? 'Sofa Live uses your follow list to put streams from people you follow first. It posts only when you choose to (after “Allow posting”), and your phone approves each one.'
+      : FOLLOWING ? 'Sofa Live uses your follow list to put streams from people you follow first. It changes that list only when you choose Follow or Unfollow in the player, and your phone approves each change.'
       : 'Read-only: Sofa Live uses your follow list to put streams from people you follow first. It never posts.'}</p>
     <button class="btn item danger" data-focusable data-autofocus data-key="account-sign-out" onclick={signOut}>Sign out</button>
   </div>

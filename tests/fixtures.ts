@@ -70,7 +70,7 @@ export class FakeReader implements RelayReader {
     }
     if (this.fail) throw new Error('No relay answered');
     const match = (e: Event) => filters.some((f) => (!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey)));
-    return { events: this.events.filter(match), complete: this.complete };
+    return { events: this.events.filter(match), complete: this.complete, eose: this.complete ? _relays.length : 0, dropped: 0 };
   }
   subscribe(_relays: string[], filters: Filter[], handlers: SubscribeHandlers): () => void {
     const sub = { filters, handlers, closed: false };

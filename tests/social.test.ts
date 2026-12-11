@@ -7,7 +7,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: true }));
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: true, FOLLOWING: false }));
 
 import { resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, PERMISSIONS } from '../src/lib/nostr/account.ts';
@@ -53,7 +53,7 @@ async function start(approvedAt: number | null = null) {
     reader, storage: storage(approvedAt), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
     // The phone: signs what it is shown, as the signed-in person.
     phone: async (_account, template) => { signed.push(structuredClone(template)); return finalizeEvent(structuredClone(template), me.sk); },
-    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [] }; },
+    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [], sent: relays }; },
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
@@ -170,7 +170,7 @@ describe('posting to chat (unlocked build)', () => {
     click($('chat'));
     click($('say'));
     await vi.waitFor(() => expect(dialogText()).toContain('Say something'));
-    app.signOut();
+    await app.signOut();
     flushSync();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(document.body.textContent).toContain('Signed-in account changed');

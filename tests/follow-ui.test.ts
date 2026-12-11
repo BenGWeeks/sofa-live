@@ -1,0 +1,348 @@
+/**
+ * The Follow button in the player, as this version ships it (FOLLOWING on, chat posting and zaps
+ * off): a proven host only, signed in only; asked first (the first time, that follow lists are
+ * public); a sign-out or another account while asking closes the question. The phone, relays and
+ * publishing are fakes: nothing is posted.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
+import type { Screen } from '../src/lib/nav/router.svelte.ts';
+import { signedEvent } from '../src/lib/nostr/reader.ts';
+import App from '../src/ui/App.svelte';
+import { FakeHls, fakeFactory } from './fake-hls.ts';
+import { FakeLocks } from './fake-locks.ts';
+import { FakeReader, followsEvent, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
+
+const host = person(), friend = person(), me = person(), service = person(), other = person();
+const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
+
+let app: LiveApp;
+let reader: FakeReader;
+let component: Record<string, unknown> | null = null;
+let store: Map<string, string>;
+const signed: EventTemplate[] = [];
+const sent: unknown[] = [];
+/** Set to hold the phone until a test lets it answer. */
+let phoneHold: Promise<void> | null = null;
+/** false: relays take it but none says OK. */
+let publishOk = true;
+
+async function start({ signedIn = true, list = true } = {}) {
+  store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
+  reader = new FakeReader([
+    liveEvent(host, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
+    // Names the goat farmer as its host, who never agreed (no proof).
+    liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
+    profileEvent(host, { name: 'Goat Farmer' }),
+    ...(list ? [followsEvent(me, [friend.pk])] : []),
+  ]);
+  app = resetApp({
+    reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
+    now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
+    phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; return finalizeEvent(structuredClone(template), me.sk); },
+    publish: async (event, relays) => { sent.push(event); return publishOk ? { ok: relays, failed: [], sent: relays } : { ok: [], failed: relays, sent: relays }; },
+    locks: new FakeLocks() as unknown as LockManager, channel: null,
+  });
+  component = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
+  if (signedIn) await vi.waitFor(() => expect(app.follows?.has(friend.pk) ?? false).toBe(list));
+}
+
+const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
+const click = (el: Element | null) => { expect(el, 'button').toBeTruthy(); (el as HTMLElement).click(); flushSync(); };
+const buttonNamed = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === text) ?? null;
+const dialogText = () => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.textContent ?? '';
+/** Follow pressed: the list is read first, then the question. */
+async function ask(title: string) {
+  click($('follow'));
+  await vi.waitFor(() => expect(dialogText()).toContain(title));
+}
+const toasts = () => app.toasts.map((t) => t.text);
+/** Resolves once the next prepareFollow has finished (either way), and a moment after. */
+function prepareSettles(): Promise<void> {
+  const real = app.prepareFollow.bind(app);
+  return new Promise((resolve) => {
+    app.prepareFollow = (...args) => { const p = real(...args); p.then(() => undefined, () => undefined).finally(() => setTimeout(resolve, 10)); return p; };
+  });
+}
+
+async function openPlayer(key: string) {
+  click(document.querySelector(`[data-key="live:${key}"]`));
+  await vi.waitFor(() => expect($('play')).toBeTruthy());
+}
+
+beforeEach(() => {
+  const rect = { left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 } as DOMRect;
+  Element.prototype.getBoundingClientRect = () => rect;
+  Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+  Element.prototype.scrollTo = () => undefined;
+  HTMLMediaElement.prototype.play = () => Promise.resolve();
+  HTMLMediaElement.prototype.pause = () => undefined;
+  HTMLMediaElement.prototype.load = () => undefined;
+  history.replaceState(null, '');
+  signed.length = 0; sent.length = 0; phoneHold = null; publishOk = true;
+});
+
+afterEach(() => {
+  if (component) unmount(component);
+  component = null;
+  app?.stop();
+  FakeHls.made = [];
+  document.body.innerHTML = '';
+});
+
+describe('the Follow button', () => {
+  it('Follow: asked first, the first time also that follow lists are public; then one change, and the button says Unfollow', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    expect($('follow')!.textContent!.trim()).toBe('Follow');
+    await ask('Follow Goat Farmer?');
+    expect(dialogText()).toContain('This updates your public Nostr follow list.');
+    // What was read, so a wrong list would show.
+    expect(dialogText()).toContain('Your list: 1 person, last changed 16 minutes ago.');
+    expect(dialogText()).toContain('Follow lists on Nostr are public');
+    expect(signed).toHaveLength(0);
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(signed).toHaveLength(1);
+    expect(signed[0]!.tags).toEqual([['p', friend.pk], ['p', host.pk]]);
+    expect(sent).toHaveLength(1);
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+    // Told once: the next question is the short one.
+    expect(store.get(FOLLOW_EXPLAINED_KEY)).toBe('1');
+    reader.events.push(finalizeEvent({ kind: 3, created_at: NOW + 1, tags: [['p', friend.pk], ['p', host.pk]], content: '' }, me.sk));
+    await ask('Unfollow Goat Farmer?');
+    expect(dialogText()).toContain('Your list: 2 people');
+    expect(dialogText()).toContain('This updates your public Nostr follow list.');
+    expect(dialogText()).not.toContain('Follow lists on Nostr are public');
+  });
+
+  it('Cancel changes nothing, and asks nothing of the phone', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    click(buttonNamed('Cancel'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('only for a proven host: a stream naming the host without a proof has no Follow', async () => {
+    await start();
+    await openPlayer(`${service.pk}:c`);
+    expect($('follow')).toBeNull();
+  });
+
+  it('only when signed in', async () => {
+    await start({ signedIn: false });
+    await openPlayer(`${host.pk}:a`);
+    expect($('follow')).toBeNull();
+  });
+
+  it('another account while asking: the question closes, and nothing is signed or sent', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: other.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null }));
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(dialogText()).not.toContain('Follow Goat Farmer?'));
+    expect(toasts()).toContain('Signed-in account changed');
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('no list on the relays, and none known on this TV: says so, and nothing is signed or sent', async () => {
+    await start({ list: false });
+    await vi.waitFor(() => expect(app.follows).not.toBeNull());
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Couldn’t load your follow list, so nothing was changed'));
+    expect(dialogText()).not.toContain('Follow Goat Farmer?'); // never asked
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('already following (by the list just read): says so, asks nothing', async () => {
+    await start();
+    reader.events.push(finalizeEvent({ kind: 3, created_at: NOW - 10, tags: [['p', friend.pk], ['p', host.pk.toUpperCase()]], content: '' }, me.sk));
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('You already follow Goat Farmer'));
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+    expect(signed).toHaveLength(0);
+  });
+
+  it('while busy the button keeps the remote’s focus (aria-disabled, not disabled)', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    expect($('follow')!.getAttribute('aria-disabled')).toBe('true');
+    expect($('follow')!.disabled).toBe(false);
+    // Pressed again while busy: nothing more is started.
+    const reads = reader.queries.length;
+    click($('follow'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reader.queries.length).toBe(reads);
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await vi.waitFor(() => expect(dialogText()).toContain('Follow Goat Farmer?'));
+    expect($('follow')!.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('GPT: Back while the list is read: no question opens anywhere, and nothing is said', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.back();
+    flushSync();
+    await vi.waitFor(() => expect($('play')).toBeNull());
+    expect(reader.held.some((h) => h.aborted)).toBe(true); // the read is stopped, not left to run
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Follow Goat Farmer?');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(toasts().filter((t) => /nothing was changed|Cancelled/.test(t))).toEqual([]);
+    expect(signed).toHaveLength(0);
+  });
+
+  it('switched to another proven host while the list is read: no question about the first', async () => {
+    await start();
+    reader.events.push(liveEvent(other, { d: 'b', title: 'Sheep cam', viewers: 20, streaming: 'https://tv.example.org/b.m3u8' }), profileEvent(other, { name: 'Shepherd' }));
+    await app.refresh();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.replace({ ...(app.router.current.screen as Extract<Screen, { name: 'player' }>), key: `${other.pk}:b` });
+    flushSync();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Sheep cam'));
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Goat Farmer?');
+    expect(signed).toHaveLength(0);
+  });
+
+  it('signed out while the phone is asked: stopped, nothing sent, and nothing said for the old account', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    store.delete(ACCOUNT_KEY);
+    window.dispatchEvent(new Event('focus'));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(0);
+    expect(toasts().filter((t) => /nothing was changed|Following|didn’t sign/.test(t))).toEqual([]);
+  });
+
+  it('GPT and Fable: once confirmed, a failure after leaving the player is still said', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    app.router.back();
+    flushSync();
+    await vi.waitFor(() => expect($('play')).toBeNull());
+    reader.fail = true; // the read after signing fails
+    answer();
+    await vi.waitFor(() => expect(toasts().some((t) => /nothing was changed/.test(t))).toBe(true));
+    expect(sent).toHaveLength(0);
+  });
+
+  it('GPT: switched to another stream of the same host while the list is read: no question about the first', async () => {
+    await start();
+    reader.events.push(liveEvent(host, { d: 'b', title: 'Second goat cam', viewers: 20, streaming: 'https://tv.example.org/b2.m3u8' }));
+    await app.refresh();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.replace({ ...(app.router.current.screen as Extract<Screen, { name: 'player' }>), key: `${host.pk}:b` });
+    flushSync();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Second goat cam'));
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Goat Farmer?');
+    expect(signed).toHaveLength(0);
+  });
+
+  it('GPT: no relay confirmed it; Follow again (even after a refresh) asks to send it again, and sends the same signed list (the phone isn’t asked again)', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    publishOk = false;
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts().some((t) => t.startsWith('Your change may not have been saved'))).toBe(true));
+    // GPT: even after the account is read again, the button offers Follow (to send it again), not Unfollow.
+    await app.loadAccountData();
+    flushSync();
+    expect(app.follows!.has(host.pk)).toBe(true);
+    expect($('follow')!.textContent!.trim()).toBe('Follow');
+    publishOk = true;
+    await ask('Follow Goat Farmer?');
+    expect(dialogText()).toContain('No relay has confirmed your last change');
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(signed).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect((sent[1] as { id: string }).id).toBe((sent[0] as { id: string }).id);
+  });
+
+  it('GPT: asked to send again, and a relay confirmed it before Follow was pressed: “Already saved”, nothing sent again', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    publishOk = false;
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts().some((t) => t.startsWith('Your change may not have been saved'))).toBe(true));
+    flushSync();
+    publishOk = true;
+    await ask('Follow Goat Farmer?');
+    expect(dialogText()).toContain('No relay has confirmed your last change');
+    reader.events.push(sent[0] as never); // a relay has it now
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Already saved'));
+    expect(sent).toHaveLength(1);
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+  });
+
+  it('leaving the player after confirming still finishes the change', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    app.router.back();
+    flushSync();
+    answer();
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(sent).toHaveLength(1);
+  });
+});

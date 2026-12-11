@@ -7,7 +7,7 @@
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false }));
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false, FOLLOWING: false }));
 
 import { LiveApp, PairingChanged } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, pairingId, type Account } from '../src/lib/nostr/account.ts';
@@ -54,7 +54,7 @@ function windowOf(store: ReturnType<typeof shared>) {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
       answer = () => resolve(finalizeEvent(template, me.sk));
     }),
-    publish: async () => ({ ok: [], failed: [] }),
+    publish: async () => ({ ok: [], failed: [], sent: [] }),
   });
   apps.push(app);
   return { app, asked, answer: () => answer?.() };
@@ -74,7 +74,7 @@ describe('the account across windows', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     // The other window signs out; this one hears of it.
-    expect(other.app.signOut()).toBe('signed-out');
+    expect(await other.app.signOut()).toBe('signed-out');
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     expect(tv.app.account).toBeNull();
@@ -148,13 +148,13 @@ describe('signing out', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     store.refuseRemove(true);
-    expect(tv.app.signOut()).toBe('not-forgotten');
+    expect(await tv.app.signOut()).toBe('not-forgotten');
     // Still stored, so still shown as signed in (a restart would be); signing was stopped anyway.
     expect(store.m.has(ACCOUNT_KEY)).toBe(true);
     expect(tv.app.account?.pubkey).toBe(me.pk);
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     store.refuseRemove(false);
-    expect(tv.app.signOut()).toBe('signed-out');
+    expect(await tv.app.signOut()).toBe('signed-out');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
     expect(tv.app.account).toBeNull();
   });
@@ -167,7 +167,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     await a.app.start();
     await b.app.start();
     const pairing = b.app.pairing; // B's "Allow posting" was opened for this
-    expect(a.app.signOut()).toBe('signed-out');
+    expect(await a.app.signOut()).toBe('signed-out');
     // B hasn't heard yet (no storage event), and the person confirms.
     expect(b.app.approve(pairing)).toBe('changed');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
@@ -228,7 +228,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     await tv.app.start();
     const pairing = tv.app.pairing;
     store.m.set(ACCOUNT_KEY, JSON.stringify(theirs));
-    expect(tv.app.signOut(pairing)).toBe('changed');
+    expect(await tv.app.signOut(pairing)).toBe('changed');
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual(theirs);
     expect(tv.app.account?.pubkey).toBe(other.pk);
   });
@@ -238,7 +238,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     const tv = windowOf(store);
     await tv.app.start();
     store.storage.setItem = () => { throw new Error('QuotaExceededError'); };
-    expect(tv.app.signIn({ pubkey: other.pk, session: theirs.session! })).toBe(false);
+    expect(await tv.app.signIn({ pubkey: other.pk, session: theirs.session! })).toBe(false);
     expect(tv.app.account?.pubkey).toBe(me.pk);
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!).pubkey).toBe(me.pk);
   });

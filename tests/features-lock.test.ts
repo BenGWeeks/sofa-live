@@ -8,22 +8,23 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CHAT_POSTING, ZAPS } from '../shared/features.ts';
+import { CHAT_POSTING, FOLLOWING, ZAPS } from '../shared/features.ts';
 import * as unlocked from '../shared/features.unlocked.ts';
-import { APP_MARKERS, POSTING_ONLY, scanBuild, ZAP_ONLY } from '../scripts/check-build.ts';
+import { APP_MARKERS, FOLLOW_MARKERS, NEVER, POSTING_ONLY, scanBuild, ZAP_ONLY } from '../scripts/check-build.ts';
 import { LiveApp, NotAllowed } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, PERMISSIONS } from '../src/lib/nostr/account.ts';
 import { FakeReader } from './fixtures.ts';
 import { fakeFactory } from './fake-hls.ts';
 
 describe('locked in this version', () => {
-  it('CHAT_POSTING and ZAPS are false; only the test build turns them on', () => {
+  it('CHAT_POSTING and ZAPS are false, FOLLOWING is true; only the test build turns the first two on', () => {
     expect(CHAT_POSTING).toBe(false);
     expect(ZAPS).toBe(false);
-    expect({ CHAT_POSTING: unlocked.CHAT_POSTING, ZAPS: unlocked.ZAPS }).toEqual({ CHAT_POSTING: true, ZAPS: true });
+    expect(FOLLOWING).toBe(true);
+    expect({ CHAT_POSTING: unlocked.CHAT_POSTING, ZAPS: unlocked.ZAPS, FOLLOWING: unlocked.FOLLOWING }).toEqual({ CHAT_POSTING: true, ZAPS: true, FOLLOWING: true });
   });
 
-  it('the signer is asked for the public key only', () => {
+  it('the signer is asked for the public key only (no standing permission even for follow lists)', () => {
     expect(PERMISSIONS).toEqual(['get_public_key']);
   });
 
@@ -36,7 +37,7 @@ describe('locked in this version', () => {
 });
 
 describe('signing in this version', () => {
-  it('nothing reaches the phone, not even with a session approved by a test build', async () => {
+  it('no chat message, zap request, follow list or other kind reaches the phone through sign(), not even with a session approved by a test build', async () => {
     const account = { pubkey: 'a'.repeat(64), pairedAt: 1, session: { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } }, approvedAt: 5 };
     const m = new Map<string, string>([[ACCOUNT_KEY, JSON.stringify(account)]]);
     let asked = 0;
@@ -45,7 +46,7 @@ describe('signing in this version', () => {
       phone: async () => { asked++; throw new Error('the phone must never be asked'); }, publish: async () => { throw new Error('nothing may be sent'); } });
     await a.start();
     expect(a.approved).toBe(true);
-    for (const kind of [1311, 9734, 1, 0, 3]) {
+    for (const kind of [1311, 9734, 3, 1, 0, 7, 10002]) {
       await expect(a.sign({ kind, created_at: 1, tags: [], content: '' }, a.pairing), String(kind)).rejects.toBeInstanceOf(NotAllowed);
     }
     expect(asked).toBe(0);
@@ -61,15 +62,16 @@ describe('the build scan', () => {
     return dir;
   };
   const html = '<!doctype html><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/index.css">';
-  const app = APP_MARKERS.map((s) => `"${s}"`).join(';');
-  const locked = { CHAT_POSTING: false, ZAPS: false };
+  const app = [...APP_MARKERS, ...FOLLOW_MARKERS].map((s) => `"${s}"`).join(';');
+  const locked = { CHAT_POSTING: false, ZAPS: false, FOLLOWING: true };
 
   it('a locked build passes', () => {
     expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app, 'assets/index.css': '' }), locked).problems).toEqual([]);
   });
 
-  it('any posting or zap string, in any file of the build, fails it', () => {
-    for (const s of [...POSTING_ONLY, ...ZAP_ONLY]) {
+  it('any posting or zap string, or a standing permission to sign follow lists, in any file of the build, fails it', () => {
+    expect(NEVER).toContain('sign_event:3');
+    for (const s of [...POSTING_ONLY, ...ZAP_ONLY, ...NEVER]) {
       for (const file of ['assets/index.js', 'assets/lazy-chunk.js', 'stray.json']) {
         const files: Record<string, string> = { 'index.html': html, 'assets/index.js': app, 'assets/index.css': '' };
         files[file] = (files[file] ?? '') + `;x("${s}")`;
@@ -80,10 +82,21 @@ describe('the build scan', () => {
   });
 
   it('fails with the flags on, or with no app', () => {
-    expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app }), { CHAT_POSTING: true, ZAPS: false }).problems.join()).toContain('CHAT_POSTING must be false');
+    expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app }), { CHAT_POSTING: true, ZAPS: false, FOLLOWING: true }).problems.join()).toContain('CHAT_POSTING must be false');
     rmSync(dir, { recursive: true, force: true });
-    expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app }), { CHAT_POSTING: false, ZAPS: true }).problems.join()).toContain('ZAPS must be false');
+    expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app }), { CHAT_POSTING: false, ZAPS: true, FOLLOWING: true }).problems.join()).toContain('ZAPS must be false');
+    rmSync(dir, { recursive: true, force: true });
+    expect(scanBuild(build({ 'index.html': html, 'assets/index.js': app }), { CHAT_POSTING: false, ZAPS: false, FOLLOWING: false }).problems.join()).toContain('FOLLOWING must be true');
     rmSync(dir, { recursive: true, force: true });
     expect(scanBuild(build({ 'index.html': '<!-- <script type="module" src="/assets/index.js"></script> -->', 'assets/index.js': app }), locked).problems.join()).toContain('loads no app');
+  });
+
+  it('Follow on: a build without Follow’s code in the app fails, and Follow’s code is no posting or zap string', () => {
+    for (const s of FOLLOW_MARKERS) {
+      const without = [...APP_MARKERS, ...FOLLOW_MARKERS.filter((m) => m !== s)].map((m) => `"${m}"`).join(';');
+      expect(scanBuild(build({ 'index.html': html, 'assets/index.js': without }), locked).problems.join(), s).toContain(`lacks Follow's "${s}"`);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    for (const s of FOLLOW_MARKERS) for (const banned of [...POSTING_ONLY, ...ZAP_ONLY]) expect(s.includes(banned)).toBe(false);
   });
 });

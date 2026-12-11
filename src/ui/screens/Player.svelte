@@ -21,7 +21,7 @@
    * Info or F9 key press, from a keyboard, still toggles it).
    */
   import { onMount, tick, untrack } from 'svelte';
-  import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
+  import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { ADULT_HIDDEN, app, STREAM_ENDED, type Current } from '../../lib/app.svelte.ts';
   import { isNewer } from '../../lib/live/streams.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
@@ -32,6 +32,7 @@
   import Avatar from '../parts/Avatar.svelte';
   import ChatPanel from '../parts/ChatPanel.svelte';
   import SocialButtons from '../parts/SocialButtons.svelte';
+  import FollowButton from '../parts/FollowButton.svelte';
   import Equaliser from '../parts/Equaliser.svelte';
   import Icon from '../parts/Icon.svelte';
 
@@ -268,6 +269,8 @@
         </button>
         <button class="btn" data-focusable data-key="chat" aria-pressed={chat} onclick={() => (chat = !chat)}><Icon name="chat" />{chat ? 'Hide chat' : 'Chat'}</button>
         {#if (CHAT_POSTING || ZAPS) && stream}<SocialButtons {stream} chatOpen={chat} />{/if}
+        <!-- Follow: a proven host only (as zaps), signed in, and not yourself. -->
+        {#if FOLLOWING && stream && stream.hostProven && app.account && stream.host !== app.account.pubkey}<FollowButton {stream} />{/if}
       </div>
       {#if tunableNow.length > 1}<p class="hint"><Icon name="updown" />Up and Down change stream</p>{/if}
     </div>
