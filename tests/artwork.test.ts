@@ -7,7 +7,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveStream } from '../src/lib/live/streams.ts';
-import Artwork, { LOAD_MS, knownBad } from '../src/ui/parts/Artwork.svelte';
+import Artwork, { DECODE_MS, SLOW_MS, knownBad } from '../src/ui/parts/Artwork.svelte';
 import { reactive } from './reactive.svelte.ts';
 
 const IMAGE = 'https://blossom.nogood.studio/6d5b.webp';
@@ -30,8 +30,9 @@ function show(s: LiveStream) {
   return props;
 }
 function hide() { unmount(component!); component = null; flushSync(); }
-/** The picture on show (not a slow one still loading out of sight). */
-const img = () => document.querySelector<HTMLImageElement>('img:not(.waiting)');
+/** The picture on show (not a slow one still loading out of sight, nor one kept underneath). */
+const img = () => document.querySelector<HTMLImageElement>('img:not(.waiting):not(.under)');
+const under = () => document.querySelector<HTMLImageElement>('img.under');
 const shown = () => img()?.getAttribute('src') ?? null;
 const imgs = () => [...document.querySelectorAll<HTMLImageElement>('img')];
 const imgOf = (url: string) => imgs().find((i) => i.getAttribute('src') === url) ?? null;
@@ -102,14 +103,49 @@ describe('Artwork: image, then thumb, then the gradient', () => {
     expect(shown()).toBe('https://image.example.org/new.jpg');
   });
 
-  it('a stream update with only a new thumb: the image keeps its failed mark, and the new thumb is shown', () => {
+  it('a stream update with only a new thumb: the image keeps its failed mark; the old thumb stays underneath (no blink) until the new one loads', () => {
     const props = show(stream());
     fail();
-    fail();
+    const old = img()!;
+    load(old);
     props.stream = stream({ thumb: THUMB2 });
     flushSync();
     expect(shown()).toBe(THUMB2);
     expect(imgOf(IMAGE)).toBeNull();
+    expect(under()).toBe(old);
+    expect(placeholder()).toBeNull();
+    load();
+    expect(under()).toBeNull();
+    expect(imgOf(THUMB)).toBeNull();
+  });
+
+  it('the old picture underneath goes when the new one fails', () => {
+    const props = show(stream({ image: '' }));
+    load();
+    props.stream = stream({ image: '', thumb: THUMB2 });
+    flushSync();
+    expect(under()!.getAttribute('src')).toBe(THUMB);
+    fail();
+    expect(under()).toBeNull();
+    expect(placeholder()).toBe('NoGood Radio');
+  });
+
+  it('the title shows while the picture is still loading, and goes once it has', () => {
+    show(stream());
+    expect(placeholder()).toBe('NoGood Radio');
+    load();
+    expect(placeholder()).toBeNull();
+  });
+
+  it('back online: what failed gets another try, and nothing is known bad', () => {
+    show(stream());
+    fail();
+    fail();
+    expect(imgs()).toEqual([]);
+    window.dispatchEvent(new Event('online'));
+    flushSync();
+    expect(shown()).toBe(IMAGE);
+    expect(knownBad.urls.size).toBe(0);
   });
 
   it('only the thumb changes: the image keeps its very element (no blink)', () => {
@@ -183,18 +219,81 @@ describe('Artwork: a picture whose host never answers', () => {
     for (const io of FakeIO.all) if (el && io.els.has(el)) io.cb([{ target: el, ...entry }]);
   };
   const watching = () => FakeIO.all.filter((io) => io.els.size > 0).length;
-  const wait = (n = 1) => { vi.advanceTimersByTime(n * LOAD_MS); flushSync(); };
+  const wait = (n = 1) => { vi.advanceTimersByTime(n * SLOW_MS); flushSync(); };
+  const tick = (ms: number) => { vi.advanceTimersByTime(ms); flushSync(); };
   beforeEach(() => { vi.useFakeTimers(); FakeIO.all = []; vi.stubGlobal('IntersectionObserver', FakeIO); });
-  const real = Element.prototype.getBoundingClientRect;
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); Element.prototype.getBoundingClientRect = real; });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-  it('in sight and not loaded after two checks: steps aside, so the thumb shows', () => {
+  it('in sight SLOW_MS in a row with nothing of it: steps aside, so the thumb shows', () => {
     show(stream());
     see(img());
-    wait();
-    expect(shown()).toBe(IMAGE); // just seen: one more interval
-    wait();
+    tick(SLOW_MS - 1);
+    expect(shown()).toBe(IMAGE);
+    tick(1);
     expect(shown()).toBe(THUMB);
+  });
+
+  it('in sight 5 s, out, in again: the time starts again', () => {
+    show(stream());
+    see(img());
+    tick(5000);
+    see(img(), false);
+    see(img());
+    tick(5000);
+    expect(shown()).toBe(IMAGE);
+    tick(1000);
+    expect(shown()).toBe(THUMB);
+  });
+
+  it('an exit and re-entry delivered together (batched): the time starts again', () => {
+    show(stream());
+    const el = img()!;
+    see(el);
+    tick(5000);
+    for (const io of FakeIO.all) if (io.els.has(el)) {
+      io.cb([{ target: el, isIntersecting: false, intersectionRatio: 0 }, { target: el, isIntersecting: true, intersectionRatio: 1 }]);
+    }
+    tick(5000);
+    expect(shown()).toBe(IMAGE);
+    tick(1000);
+    expect(shown()).toBe(THUMB);
+  });
+
+  it('a delivery queued before it loaded, arriving after: counts for nothing (no timer)', () => {
+    show(stream());
+    const el = img()!;
+    const io = FakeIO.all.find((o) => o.els.has(el))!;
+    load(el);
+    io.cb([{ target: el, isIntersecting: true, intersectionRatio: 1 }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('at the deadline, a picture with a size (its host answered, the bytes are coming) doesn’t step aside', () => {
+    show(stream());
+    const el = img()!;
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    see(el);
+    wait(3);
+    expect(shown()).toBe(IMAGE);
+    expect(watching()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a picture once loaded, on a fresh element (after an update), gets a deadline again', () => {
+    const props = show(stream({ image: '' }));
+    load(); // the thumb
+    props.stream = stream(); // an image comes: the thumb waits underneath
+    flushSync();
+    load(); // the image: the thumb's element goes
+    expect(imgOf(THUMB)).toBeNull();
+    props.stream = stream({ image: 'https://image.example.org/new.jpg' });
+    flushSync();
+    fail(); // the new image: back to the thumb, on a fresh element
+    const fresh = imgOf(THUMB)!;
+    expect(shown()).toBe(THUMB);
+    see(fresh);
+    wait();
+    expect(placeholder()).toBe('NoGood Radio');
   });
 
   it('a slow image keeps loading out of sight, and takes over from the thumb when it arrives', () => {
@@ -282,6 +381,22 @@ describe('Artwork: a picture whose host never answers', () => {
     expect(shown()).toBe(IMAGE);
   });
 
+  it('already complete with a size when it mounts (from the cache): loaded at once, never watched', () => {
+    const proto = HTMLImageElement.prototype;
+    const complete = Object.getOwnPropertyDescriptor(proto, 'complete')!;
+    const naturalWidth = Object.getOwnPropertyDescriptor(proto, 'naturalWidth')!;
+    Object.defineProperty(proto, 'complete', { configurable: true, get: () => true });
+    Object.defineProperty(proto, 'naturalWidth', { configurable: true, get: () => 640 });
+    try {
+      show(stream());
+      expect(placeholder()).toBeNull();
+      expect(watching()).toBe(0);
+    } finally {
+      Object.defineProperty(proto, 'complete', complete);
+      Object.defineProperty(proto, 'naturalWidth', naturalWidth);
+    }
+  });
+
   it('a removed element’s late load doesn’t count for the picture shown now: the thumb keeps its deadline', () => {
     show(stream());
     const first = img()!;
@@ -356,18 +471,16 @@ describe('Artwork: a picture whose host never answers', () => {
     expect(shown()).toBe(THUMB);
   });
 
-  it('seen in sight once, then scrolled off before the second check: not slow', () => {
+  it('seen in sight, then scrolled off before its time is up: not slow', () => {
     show(stream());
     see(img());
-    wait();
+    tick(5000);
     see(img(), false);
-    wait();
+    wait(3);
     expect(shown()).toBe(IMAGE);
   });
 
-  it('clipped out of sight (a tile scrolled out of its shelf), however near the window: never slow', () => {
-    // The window would say in sight; what counts is the observer, which knows the shelf clips it.
-    Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 }) as DOMRect;
+  it('clipped out of sight (a tile scrolled out of its shelf): never slow', () => {
     show(stream());
     see(img(), false);
     wait(10);
@@ -399,15 +512,15 @@ describe('Artwork: a picture whose host never answers', () => {
     expect(shown()).toBe(THUMB);
   });
 
-  it('scrolled from all in sight, through a sliver (0.5%), to the edge: the image is kept through both checks', () => {
+  it('scrolled from all in sight, through a sliver (0.5%), to the edge: the image is kept', () => {
     show(stream());
     const el = img()!;
     see(el);
-    wait();
+    tick(3000);
     see(el, 0.005); // a sliver: below the cutoff, not in sight
-    wait();
+    tick(3000);
     see(el, 'edge');
-    wait();
+    wait(2);
     expect(shown()).toBe(IMAGE);
   });
 
@@ -421,7 +534,7 @@ describe('Artwork: a picture whose host never answers', () => {
 describe('Artwork: shown once decoded', () => {
   const proto = HTMLImageElement.prototype as { decode?: unknown };
   const decode = proto.decode;
-  afterEach(() => { if (decode === undefined) delete proto.decode; else proto.decode = decode; });
+  afterEach(() => { vi.useRealTimers(); if (decode === undefined) delete proto.decode; else proto.decode = decode; });
   /** img.decode() that settles when the test says. */
   function stubDecode() {
     const pending: { resolve: () => void; reject: (e: Error) => void }[] = [];
@@ -447,11 +560,52 @@ describe('Artwork: shown once decoded', () => {
     expect(shown()).toBe(IMAGE);
   });
 
-  it('decoding that fails still counts as loaded', async () => {
+  it('a picture that won’t decode has failed: the thumb stays, and it stays known bad', async () => {
     const pending = stubDecode();
     load(slowImage());
     pending[0]!.reject(new Error('EncodingError'));
     await settle();
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+    expect(knownBad.has(IMAGE)).toBe(true);
+  });
+
+  it('an error while it decodes: failed, and the decode settling later changes nothing', async () => {
+    const pending = stubDecode();
+    const el = slowImage();
+    load(el);
+    fail(el);
+    pending[0]!.resolve();
+    await settle();
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+  });
+
+  it('still decoding after DECODE_MS: shown if it has a size, else it waits for the decode', async () => {
+    const pending = stubDecode();
+    const el = slowImage();
+    vi.useFakeTimers();
+    load(el);
+    vi.advanceTimersByTime(DECODE_MS);
+    flushSync();
+    expect(shown()).toBe(THUMB); // no size yet
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    load(el); // (a second load is ignored)
+    vi.useRealTimers();
+    pending[0]!.resolve();
+    await settle();
     expect(shown()).toBe(IMAGE);
+  });
+
+  it('still decoding after DECODE_MS, with a size: shown', () => {
+    stubDecode();
+    const el = slowImage();
+    vi.useFakeTimers();
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    load(el);
+    vi.advanceTimersByTime(DECODE_MS);
+    flushSync();
+    expect(shown()).toBe(IMAGE);
+    vi.useRealTimers();
   });
 });

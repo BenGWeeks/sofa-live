@@ -42,18 +42,20 @@ only. Nothing is posted, zapped or reacted to from the TV.
     Stop leave the player, and an error (or an open dialog) keeps them on screen until it is
     dealt with.
   - Up and Down change stream. Radio shows the stream's picture large, with a gentle equaliser.
-- **Stream pictures** (tiles, and the player for radio): the announcement's `image`; if it has
-  none, or it won't load, its `thumb` (zap.stream's snapshot); else a gradient with the title.
-  A picture that gives an error isn't tried again until the announcement brings another image or
-  thumb (then everything is tried afresh). One that is merely slow (still not loaded about 12
-  seconds after it is in sight; a tile scrolled out of its shelf isn't) steps aside for the next,
-  but keeps loading out of sight and takes its place if it arrives.
   - A stream starts (from a tile, or Up and Down) only if its newest announcement says it is
     live now: a tile that has aged out or ended since says "This stream has ended" and goes, and
     Up and Down skip such streams. Once playing, it plays on (even after this TV stops keeping
     its announcement) until a newer announcement ends it, marks it for adults while they are
     hidden, or leaves it with no usable playlist: then it goes back to Home and says so. A new
     playlist in a newer announcement is loaded as it comes, paused if you had paused.
+- **Stream pictures** (tiles, and the player for radio): the announcement's `image`; if it has
+  none, or it won't load, its `thumb` (zap.stream's snapshot); else a gradient with the title
+  (also shown while a picture loads). A picture that gives an error isn't tried again while it
+  stays the announcement's image or thumb, or until the TV is back online: a newer announcement
+  gives a fresh try only to the pictures it changes. One that is merely slow (nothing of it 6
+  seconds after it comes in sight; a tile scrolled out of its shelf isn't in sight) steps aside
+  for the next, but keeps loading out of sight and takes its place if it arrives. Elsewhere on
+  screen later (the player, after the tile), one found slow or failed doesn't make you wait again.
 - **Chat:** the player's Chat button shows the stream's live chat beside it, read-only in this
   version (see Posting and zaps).
 - **Sign in (optional):** top right. Scan a `nostrconnect://` QR code with your phone's signer
