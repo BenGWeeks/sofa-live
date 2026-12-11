@@ -16,8 +16,9 @@ let scannedBy = erin.pk;
 /** Set: the phone's answer waits until `deliver` is called. */
 let holdScan = false;
 let deliver: (() => void) | null = null;
-/** QR codes made so far. */
+/** QR codes made so far, and cancelled. */
 let codes = 0;
+let cancels = 0;
 
 vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: false, ZAPS: false, FOLLOWING: true }));
 vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
@@ -30,12 +31,12 @@ vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
         const go = () => resolve({ pubkey: scannedBy, session: { clientSecret: '9'.repeat(64), bunker: { pubkey: 'f'.repeat(64), relays: ['wss://relay.example.org'] } } });
         if (holdScan) deliver = go; else go();
       });
-      return { uri: `nostrconnect://test-${codes}`, paired, cancel: () => undefined };
+      return { uri: `nostrconnect://test-${codes}`, paired, cancel: () => { cancels++; } };
     },
   };
 });
 
-import { ACCOUNTS_FULL, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNTS_FULL, resetApp, SLOW_SIGN_OUT_MS, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
@@ -45,6 +46,7 @@ const session = (n: string) => ({ clientSecret: n.repeat(64), bunker: { pubkey: 
 const entry = (pk: string, n: string, more: Partial<PairedAccount> = {}): PairedAccount => ({ pubkey: pk, pairedAt: Number(n), session: session(n), approvedAt: null, usedAt: Number(n), silent: false, ...more });
 
 let app: LiveApp;
+let locks: FakeLocks;
 let store: Map<string, string>;
 let component: Record<string, unknown> | null = null;
 const storage = () => ({ getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
@@ -62,7 +64,7 @@ async function start(accounts: PairedAccount[]) {
     storage: storage(), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
     phone: async () => { throw new Error('nothing is signed here'); },
     publish: async () => { throw new Error('nothing is sent here'); },
-    locks: new FakeLocks() as unknown as LockManager, channel: null,
+    locks: (locks = new FakeLocks()) as unknown as LockManager, channel: null,
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(app.follows).not.toBeNull());
@@ -83,7 +85,7 @@ afterEach(() => {
   component = null;
   app?.stop();
   document.body.innerHTML = '';
-  scannedBy = erin.pk; holdScan = false; deliver = null; codes = 0;
+  scannedBy = erin.pk; holdScan = false; deliver = null; codes = 0; cancels = 0;
 });
 
 const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
@@ -227,6 +229,84 @@ describe('the account menu', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(app.account?.pubkey).toBe(bob.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([bob.pk]);
+  });
+
+  it('GPT (b): Pair again for Bob under Alice, another window switches Alice → Bob → Alice: the first switch closes it and cancels the code; Bob’s late answer changes nothing', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2', { silent: true })]);
+    await openMenu();
+    holdScan = true;
+    scannedBy = bob.pk;
+    click($('account-pair-again-1'));
+    await vi.waitFor(() => expect(deliver).not.toBeNull());
+    const asStored = (pk: string, n: string) => JSON.stringify({ pubkey: pk, pairedAt: Number(n), session: session(n), approvedAt: null });
+    store.set(ACCOUNT_KEY, asStored(bob.pk, '2'));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(cancels).toBeGreaterThan(0);
+    expect(toasts()).toContain('Signed-in account changed');
+    store.set(ACCOUNT_KEY, asStored(alice.pk, '1'));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
+    deliver!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).find((a) => a.pubkey === bob.pk)).toMatchObject({ session: session('2'), silent: true });
+  });
+
+  it('GPT (b): Add account under Alice, another window switches to Bob and signs Bob out (back to Alice): closed at the first change; Bob’s late answer doesn’t bring him back', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    holdScan = true;
+    scannedBy = bob.pk;
+    click($('account-add'));
+    await vi.waitFor(() => expect(deliver).not.toBeNull());
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: bob.pk, pairedAt: 2, session: session('2'), approvedAt: null }));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(cancels).toBeGreaterThan(0);
+    saveAccounts(storage(), loadAccounts(storage()).filter((a) => a.pubkey !== bob.pk));
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: alice.pk, pairedAt: 1, session: session('1'), approvedAt: null }));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
+    deliver!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
+  });
+
+  it('signing out of another account while the active one’s follow change holds the lock: “Signing out…”, then done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+      let release!: () => void;
+      const held = locks.request(`sofa-live-follow:${alice.pk}`, () => new Promise<void>((r) => { release = r; }));
+      await openMenu();
+      await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+      click($('account-sign-out-1'));
+      await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+      click(buttonNamed('Sign out'));
+      await vi.advanceTimersByTimeAsync(SLOW_SIGN_OUT_MS + 10);
+      expect(toasts()).toContain('Signing out…');
+      expect(toasts()).not.toContain('Signed out of Bob');
+      release();
+      await held;
+      await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a sign-out with nothing to wait for says only that it is done', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
+    await new Promise((r) => setTimeout(r, SLOW_SIGN_OUT_MS + 20));
+    expect(toasts()).not.toContain('Signing out…');
   });
 
   it('GPT: “Sign out of Bob?” asked while Alice was active, and Bob is switched to before it is confirmed: nothing is done', async () => {

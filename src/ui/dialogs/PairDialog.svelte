@@ -5,12 +5,13 @@
    * Signed in already: Add account (the new one is made active). `again`: Pair again, for a paired
    * account whose phone stopped answering; its new session replaces the old, and its data stays
    * (a different person scanning it is added as a new account). Bound to the active pairing when
-   * it opened and, for Pair again, to that account's pairing: if either has changed when the
-   * phone answers (another window switched, signed out, or removed it), the answer is dropped and
-   * the dialog closes.
+   * it opened and, for Pair again, to that account's pairing: on the first change seen (here or
+   * from another window), even one undone since, the code is cancelled and the dialog closes;
+   * and if storage has changed when the phone answers, the answer is dropped (checked again
+   * under the lock).
    */
   import { onMount, untrack } from 'svelte';
-  import { ACCOUNTS_FULL, app, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
+  import { ACCOUNTS_FULL, app, holds, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { MAX_ACCOUNTS, pairingId, startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import { nameOf } from '../accounts.ts';
@@ -29,6 +30,17 @@
   });
   const title = $derived(again ? `Pair ${nameOf(again)} again` : app.account ? 'Add an account' : 'Sign in with Nostr');
   let gone = false;
+  /** Our own sign-in is being saved: the change it makes is not one to close for. */
+  let saving = false;
+  $effect(() => {
+    const ok = holds(bound, app.account, app.accounts);
+    if (ok || saving || gone) return;
+    untrack(() => {
+      gone = true; // the code is cancelled as the dialog closes (onMount's cleanup)
+      app.toast('Signed-in account changed', 'error');
+      app.router.closeDialog();
+    });
+  });
 
   function begin() {
     failed = null;
@@ -41,7 +53,9 @@
     mine.paired.then(async (paired) => {
       if (gone || pairing !== mine) return;
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
-      const saved = await app.signIn(paired, () => !gone && pairing === mine, bound);
+      saving = true;
+      // The effect above sees our own change while this is set (it runs before signIn returns).
+      const saved = await app.signIn(paired, () => !gone && pairing === mine, bound).finally(() => { saving = false; });
       if (gone || pairing !== mine) return;
       if (saved === 'changed') { app.toast('Signed-in account changed', 'error'); app.router.closeDialog(); return; }
       // The code is spent: it goes, and Try again (Pair again) gives a fresh one for the same account.

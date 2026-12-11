@@ -74,7 +74,10 @@ only. Nothing is posted, zapped or reacted to from the TV.
   Add account or Pair again, are bound to the account that was active when they opened (and
   Pair again and Sign out to the account they act on): if another window has switched, signed
   out, or removed it by the time you confirm or the phone answers, nothing is done and it says
-  "Signed-in account changed". Settings → **Accounts** opens the same menu.
+  "Signed-in account changed". Add account and Pair again close (and their code is cancelled)
+  at the first such change they see, even one undone since. A sign-out that has to wait for a
+  follow change to finish says "Signing out…" meanwhile. Settings → **Accounts** opens the same
+  menu.
 - **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
   you removed Sofa from your signer), it says "Your phone didn't answer. If you removed Sofa
   from your signer, pair again.", and the menu marks the account **Phone not answering**, with

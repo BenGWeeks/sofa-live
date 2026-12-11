@@ -101,10 +101,15 @@ export const SWITCH_FAILED = 'Couldn’t switch: this TV couldn’t save it. Try
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
+/** A sign-out not done by then is waiting for a follow change: "Signing out…" is said. */
+export const SLOW_SIGN_OUT_MS = 250;
+
 /** The toast for a sign-out, however it went. */
 export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>, name?: string): Promise<void> {
   let result: SignOutResult;
-  try { result = await going; } catch { result = 'not-forgotten'; }
+  // Waiting its turn (a follow change under way finishes first): said, so the remote isn't pressed again.
+  const slow = setTimeout(() => app.toast('Signing out…'), SLOW_SIGN_OUT_MS);
+  try { result = await going; } catch { result = 'not-forgotten'; } finally { clearTimeout(slow); }
   if (result === 'signed-out') app.toast(name ? `Signed out of ${name}` : 'Signed out');
   else if (result === 'changed') app.toast('Signed-in account changed', 'error');
   else app.toast(SIGN_OUT_FAILED, 'error');
@@ -116,7 +121,7 @@ const isChange = (v: unknown): v is AccountsChange => typeof v === 'object' && v
 /** What a dialog was opened for: the active pairing then (null: none) and, if any, the pairing it acts on. */
 export interface PairingBound { active: string | null; target?: string }
 /** Still so: the same active pairing, and the target still paired (as it was). */
-const holds = (bound: PairingBound, active: Account | null, list: Account[]): boolean =>
+export const holds = (bound: PairingBound, active: Account | null, list: Account[]): boolean =>
   (active ? pairingId(active) : null) === bound.active && (bound.target === undefined || list.some((a) => pairingId(a) === bound.target));
 /** Someone else was made active while a change of accounts waited its turn. */
 const AGAIN = Symbol('again');
