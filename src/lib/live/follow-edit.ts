@@ -1,23 +1,24 @@
 /**
  * Follow and Unfollow (FOLLOWING): one change to the person's own follow list (kind 3, NIP-02),
- * made to the newest list the relays hold, with everything else in it kept exactly as it was.
- * The pieces here are plain functions; LiveApp.prepareFollow and commitFollow use them.
+ * made to the newest list this TV knows (K, below), with everything else in it kept exactly as
+ * it was. The pieces here are plain functions; FollowEditor (follow-change.ts) uses them.
  *
  * - The newest list: by created_at, then the lower id (NIP-01's rule for replaceable events),
- *   theirs, with a good signature. None found: nothing is changed (never a list from nothing).
+ *   theirs, with a good signature. None known: nothing is changed (never a list from nothing).
  * - One change: a `p` tag added at the end (Follow), or the `p` tags for that key taken out
  *   (Unfollow; a list naming someone twice loses both, the one exception to "one tag").
  *   Every other tag stays as it was, in order (other `p` tags with their relay hints and
  *   petnames, `t`, `a`, unknown ones), and the content too (some clients keep relays there).
  *   Keys are compared without regard to case. Following someone already followed, or
  *   unfollowing someone not followed: no change at all.
- * - created_at after the list it replaces, even if this TV's clock is behind.
- * - The newest list this TV has ever been sent (its high-water mark, the evidence) is kept per
- *   person, and so is the newest relay list (NIP-65): only ever raised, never lowered, and an
- *   older one is never built on, so a relay that missed the last change can't undo it. A mark
- *   not seen again for 30 days lapses (a list the relays have all lost can't block Follow for
- *   ever). The list this TV signed is kept too (pending), before it is sent, so a change whose
- *   delivery is uncertain is built on (or sent again), not lost.
+ * - created_at: now, or after the list it replaces if that is dated later (FollowEditor refuses
+ *   more than 10 minutes past now).
+ * - K, the known list: the newest follow list this TV knows, in full (every checked one it has
+ *   been sent, and every one it has sent, confirmed or not), kept per person, and the same for
+ *   the relay list (NIP-65). It only moves to a newer list. Every change is made to it, so a
+ *   relay that missed the last change can't undo it, and nor can relays that lost it.
+ * - G, the guard: what goes out must be K with exactly the one change (or K itself, when K is
+ *   this TV's own change), checked before signing and before each send.
  * - Lists are taken by their signature and date alone, whatever the date (the same rule for the
  *   follows row and for a change).
  */
@@ -82,6 +83,11 @@ export function followListTemplate(list: Pick<Event, 'created_at' | 'content'>, 
   return { kind: FOLLOW_LIST_KIND, created_at: Math.max(now, list.created_at + 1), tags, content: list.content };
 }
 
+/** Same tags, in the same order? */
+export function sameTags(a: string[][], b: string[][]): boolean {
+  return a.length === b.length && a.every((t, i) => t.length === b[i]!.length && t.every((x, j) => x === b[i]![j]));
+}
+
 /** The relays, once each (by their normal form), wss only. */
 export function uniqueRelays(...lists: string[][]): string[] {
   const out = new Map<string, string>();
@@ -115,8 +121,9 @@ export function writeRelays(list: Pick<Event, 'tags'> | null): WriteRelays {
   const out = new Map<string, string>();
   for (const t of list?.tags ?? []) {
     if (t[0] !== 'r' || typeof t[1] !== 'string' || (t[2] !== undefined && t[2] !== 'write')) continue;
-    const r = t[1].trim();
-    if (!usableRelay(r)) return { relays: [], refused: r, tooMany: false };
+    // A bare host (no scheme) is taken as wss://, as other apps do; then the same rules.
+    const r = t[1].includes('://') ? t[1].trim() : `wss://${t[1].trim()}`;
+    if (!usableRelay(r)) return { relays: [], refused: t[1].trim(), tooMany: false };
     const n = normalizeURL(r);
     if (!out.has(n)) out.set(n, r);
   }
@@ -153,88 +160,94 @@ export function fitsPhoneSigning(template: EventTemplate, pubkey: string): boole
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-/** A mark: the newest list of a kind seen (its date and id), and when this TV last saw it. */
-export interface ListMark { at: number; id: string; seen: number }
-/** A mark not seen again for this long lapses (s): see recovering from a stranded mark in the README. */
-export const MARK_LAPSES_S = 30 * 86_400;
-
-/** Where the newest list of `kind` (3 or 10002) seen for `pubkey` is kept. */
-export const markKey = (kind: number, pubkey: string): string => (kind === FOLLOW_LIST_KIND ? 'sofa-live:follow-seen:' : 'sofa-live:relays-seen:') + pubkey;
-/** The follow list's mark (another window's change shows here). */
-export const followMarkKey = (pubkey: string): string => markKey(FOLLOW_LIST_KIND, pubkey);
-/** Where the follow list this TV signed is kept, from before it is sent. */
-export const pendingKey = (pubkey: string): string => `sofa-live:follow-sent:${pubkey}`;
-
-/** The mark, unless it has lapsed by `now`. */
-export function loadMark(storage: Store, kind: number, pubkey: string, now: number): ListMark | null {
-  try {
-    const v = JSON.parse(storage.getItem(markKey(kind, pubkey)) ?? 'null') as ListMark | null;
-    if (!v || !Number.isSafeInteger(v.at) || typeof v.id !== 'string' || !/^[0-9a-f]{64}$/.test(v.id) || !Number.isSafeInteger(v.seen)) return null;
-    return v.seen + MARK_LAPSES_S < now ? null : { at: v.at, id: v.id, seen: v.seen };
-  } catch { return null; }
-}
-
-const asList = (m: ListMark): Pick<Event, 'created_at' | 'id'> => ({ created_at: m.at, id: m.id });
 
 /**
- * Record `list` (a checked list of `kind` this TV was sent): the mark becomes the newer of the two
- * (seen again: its time is renewed), never lower, in one synchronous step, then read back. False
- * if storage won't keep it. Run it under the mark's lock (FollowEditor.record) so windows don't
- * interleave.
+ * K: the newest list of a kind this TV knows for a person, in full. When it is this TV's own
+ * change (`parent` set: the list it was made from), also whether a relay has confirmed it, a
+ * list from another app dated between the two (`conflict`: then nothing more is changed until
+ * a newer list settles it), and what K was before it (`prev`, to go back to if it never left).
  */
-export function keepMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null, now: number): boolean {
-  if (!list) return true;
-  const mark = loadMark(storage, kind, pubkey, now);
-  if (mark && mark.id !== list.id && !isNewerList(list, asList(mark))) return true; // older: the mark stays as it is
-  const keep: ListMark = { at: list.created_at, id: list.id, seen: now };
-  try { storage.setItem(markKey(kind, pubkey), JSON.stringify(keep)); } catch { return false; }
-  const back = loadMark(storage, kind, pubkey, now);
-  return !!back && (back.id === keep.id || isNewerList(asList(back), list));
+export interface Known {
+  list: Event;
+  parent: Event | null;
+  confirmed: boolean;
+  conflict: Event | null;
+  prev: Known | null;
 }
 
-/** Is `list` older than the newest of its kind this TV has seen (no list at all, with a mark, is)? */
-export function olderThanMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null, now: number): boolean {
-  const mark = loadMark(storage, kind, pubkey, now);
-  if (!mark) return false;
-  return !list || isNewerList(asList(mark), list);
+/** Storage that couldn't be read (or holds something unreadable): an error, never "nothing". */
+export class StorageBroken extends Error {}
+
+/** Where K is kept for `pubkey`: one record per person and kind. */
+export const knownKey = (kind: number, pubkey: string): string => (kind === FOLLOW_LIST_KIND ? 'sofa-live:follow-known:' : 'sofa-live:relays-known:') + pubkey;
+
+const settled = (list: Event): Known => ({ list, parent: null, confirmed: true, conflict: null, prev: null });
+
+/** K, read and checked (signatures, owner, kind); null if there is none. Anything else throws StorageBroken. */
+export function loadKnown(storage: Store, kind: number, pubkey: string, verify: (e: Event) => boolean): Known | null {
+  let raw: string | null;
+  try { raw = storage.getItem(knownKey(kind, pubkey)); } catch { throw new StorageBroken('Storage couldn’t be read'); }
+  if (raw === null) return null;
+  const good = (e: unknown): e is Event => !!e && typeof e === 'object' && newestSigned([e as Event], kind, pubkey, verify) === e;
+  const check = (k: Known | null, depth: number): Known => {
+    if (!k || typeof k !== 'object' || !good(k.list) || (k.parent !== null && !good(k.parent)) || (k.conflict !== null && !good(k.conflict))
+      || typeof k.confirmed !== 'boolean' || (k.prev !== null && depth > 0)) throw new StorageBroken('Storage holds something unreadable');
+    return { list: k.list, parent: k.parent, confirmed: k.confirmed, conflict: k.conflict, prev: k.prev && check(k.prev, depth + 1) };
+  };
+  try { return check(JSON.parse(raw) as Known, 0); } catch { throw new StorageBroken('Storage holds something unreadable'); }
 }
 
-/** Is there a mark newer than `base` other than `ours`? (Something changed the list since it was read.) */
-export function newerThan(storage: Store, pubkey: string, base: Pick<Event, 'created_at' | 'id'>, ours: string, now: number): boolean {
-  const mark = loadMark(storage, FOLLOW_LIST_KIND, pubkey, now);
-  return !!mark && mark.id !== ours && isNewerList(asList(mark), base);
-}
-
-interface Pending { event: Event; after: { at: number; id: string } }
-
-function readPending(raw: string | null): Pending | null {
-  try {
-    const p = JSON.parse(raw ?? 'null') as Pending | null;
-    return p && typeof p.event === 'object' && p.after && Number.isSafeInteger(p.after.at) && typeof p.after.id === 'string' ? p : null;
-  } catch { return null; }
+/** Write K, and read it back: StorageBroken if it isn't what was written. */
+export function saveKnown(storage: Store, kind: number, pubkey: string, k: Known, verify: (e: Event) => boolean): void {
+  try { storage.setItem(knownKey(kind, pubkey), JSON.stringify(k)); } catch { throw new StorageBroken('Storage won’t keep it'); }
+  const back = loadKnown(storage, kind, pubkey, verify);
+  if (!back || back.list.id !== k.list.id || back.confirmed !== k.confirmed || back.conflict?.id !== k.conflict?.id || back.parent?.id !== k.parent?.id) throw new StorageBroken('Storage didn’t keep it');
 }
 
 /**
- * The follow list this TV signed for `pubkey`, if it is still theirs and signed, and nothing
- * newer than the list it was made from has been seen since (else it would undo that: it is
- * not used).
+ * K after `e` (a checked list of the kind) is seen; null if unchanged. Newer: it is K (whatever
+ * K was). K itself, seen from a relay: confirmed. Older than K but newer than the list this TV's
+ * own change was made from, while that change is unconfirmed: a conflict (another app changed
+ * it meanwhile; which to keep is for the person to decide).
  */
-export function loadPending(storage: Store, pubkey: string, verify: (e: Event) => boolean, now: number): Event | null {
-  const p = readPending(storage.getItem(pendingKey(pubkey)));
-  if (!p || newerThan(storage, pubkey, { created_at: p.after.at, id: p.after.id }, p.event.id, now)) return null;
-  return newestFollowList([p.event], pubkey, verify);
+export function observeKnown(k: Known | null, e: Event): Known | null {
+  if (!k || isNewerList(e, k.list)) return settled(e);
+  if (e.id === k.list.id) return k.parent && !k.confirmed ? { ...k, confirmed: true } : null;
+  if (k.parent && !k.confirmed && !k.conflict && e.id !== k.parent.id && isNewerList(e, k.parent)) return { ...k, conflict: e };
+  return null;
 }
 
-/** Keep `event` (made from `after`) as pending, and check it was kept (read back): false if storage won't. */
-export function savePending(storage: Store, pubkey: string, event: Event, after: Pick<Event, 'created_at' | 'id'>, verify: (e: Event) => boolean, now: number): boolean {
-  try { storage.setItem(pendingKey(pubkey), JSON.stringify({ event, after: { at: after.created_at, id: after.id } })); } catch { return false; }
-  return loadPending(storage, pubkey, verify, now)?.id === event.id;
+/** K once this TV's own change `event` (made from `parent`) is to be sent. */
+export function adoptKnown(k: Known | null, event: Event, parent: Event): Known {
+  return { list: event, parent, confirmed: false, conflict: null, prev: k ? { ...k, prev: null } : null };
 }
 
-/** Forget pending, if it is still `id` (it was refused, or never sent). */
-export function dropPending(storage: Store, pubkey: string, id: string): void {
-  const p = readPending(storage.getItem(pendingKey(pubkey)));
-  if (p?.event?.id === id) { try { storage.removeItem(pendingKey(pubkey)); } catch { /* nothing to forget */ } }
+/**
+ * K once sending `event` has ended: confirmed (a relay said OK), or (`gone`: it certainly never
+ * reached a relay) back to what K was before, with any conflict seen meanwhile taken in. null if
+ * unchanged (K has moved on).
+ */
+export function settleKnown(k: Known | null, event: Event, outcome: 'ok' | 'gone'): Known | null {
+  if (!k || k.list.id !== event.id) return null;
+  if (outcome === 'ok') return k.confirmed ? null : { ...k, confirmed: true };
+  if (!k.prev) return null;
+  return (k.conflict && observeKnown(k.prev, k.conflict)) || k.prev;
+}
+
+/** This TV's own change, not yet confirmed by any relay (Follow again sends it again). */
+export const unconfirmed = (k: Known | null): boolean => !!k?.parent && !k.confirmed;
+
+/**
+ * G: may `out` (a list about to be signed, or sent) go, with K as it is? It must be K itself
+ * (this TV's own change, already K), or K with exactly the one change, made from K (`parent`).
+ * Never while K is in conflict.
+ */
+export function mayGo(k: Known | null, out: { id?: string; tags: string[][] }, parent: Event, pubkey: string, action: FollowAction): boolean {
+  if (!k || k.conflict) return false;
+  if (out.id && k.list.id === out.id) return true;
+  if (k.list.id !== parent.id) return false;
+  const want = changedTags(k.list, pubkey, action);
+  return !!want && sameTags(want, out.tags);
 }
 
 /** "3 days ago" and the like, for when a list was last changed. */

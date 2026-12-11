@@ -35,6 +35,8 @@ export interface QueryOptions {
   maxMessageChars?: number;
   /** An event with more tags than this is dropped (default MAX_TAGS). */
   maxTags?: number;
+  /** Told of each event as it arrives (not yet checked), so nothing that arrived is lost to a stop or a cut. */
+  onEvent?: (e: Event) => void;
 }
 
 export interface QueryResult {
@@ -44,7 +46,11 @@ export interface QueryResult {
   complete: boolean;
   /** Relays that said they had sent everything (a real EOSE: not a budget cut or the time limit). */
   eose: number;
-  /** Messages for this question that were dropped: too big, not JSON, not text, or not an event within the caps; or cut off by the budget of all characters. */
+  /**
+   * Messages for this question that were dropped (too big, not JSON, not text, or not an event
+   * within the caps), and relays cut off part way through an answer (by a cap on messages,
+   * events or all characters, or the time limit): what they had still to send was not read.
+   */
   dropped: number;
   /** Why relays closed the question (CLOSED), as they said it (untrusted, at most 200 characters each). */
   closed?: string[];
@@ -128,7 +134,7 @@ export class SocketReader implements RelayReader {
     this.#WS = WS;
   }
 
-  query(relays: string[], filters: Filter[], { maxWaitMs = QUERY_WAIT_MS, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS, maxTags = MAX_TAGS }: QueryOptions = {}): Promise<QueryResult> {
+  query(relays: string[], filters: Filter[], { maxWaitMs = QUERY_WAIT_MS, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS, maxTags = MAX_TAGS, onEvent }: QueryOptions = {}): Promise<QueryResult> {
     return new Promise<QueryResult>((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       const WS = this.#WS ?? globalThis.WebSocket;
@@ -138,10 +144,13 @@ export class SocketReader implements RelayReader {
       const sub = subId();
       let chars = 0, opened = 0, finished = 0, eose = 0, dropped = 0, pending = targets.length, settled = false;
       const closed: string[] = [];
+      /** Relays that have begun to answer (sent an event) and not finished: cut off now, they count as a drop. */
+      const answering = new Set<WebSocket>();
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        dropped += answering.size;
         signal?.removeEventListener('abort', onAbort);
         for (const ws of sockets) shut(ws, sub);
         if (error) reject(error);
@@ -157,7 +166,8 @@ export class SocketReader implements RelayReader {
         try { ws = new WS(url); } catch { relayDone(); continue; }
         sockets.push(ws);
         let count = 0, messages = 0, ended = false;
-        const end = () => { if (ended) return; ended = true; shut(ws, sub); relayDone(); };
+        const end = () => { if (ended) return; ended = true; answering.delete(ws); shut(ws, sub); relayDone(); };
+        const cut = () => { if (!ended) { dropped++; end(); } };
         ws.onopen = () => {
           opened++;
           try { ws.send(JSON.stringify(['REQ', sub, ...filters])); } catch { end(); }
@@ -166,16 +176,20 @@ export class SocketReader implements RelayReader {
         ws.onclose = end;
         ws.onmessage = (m: MessageEvent) => {
           if (ended || settled) return;
-          if (typeof m.data !== 'string') { dropped++; end(); return; } // relays speak text: not one to read
+          if (typeof m.data !== 'string') { cut(); return; } // relays speak text: not one to read
           chars += Math.max(MESSAGE_COST, m.data.length);
-          if (chars > maxChars) { dropped++; finish(); return; } // what it held is not read: a drop, not a quiet end
-          if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { end(); return; }
+          if (chars > maxChars) { answering.add(ws); finish(); return; } // what it held is not read: a drop, not a quiet end
+          if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { cut(); return; }
           const msg = readMessage(m.data, sub, maxMessageChars);
           if (msg === 'dropped') { dropped++; return; }
           if (!msg) return;
           if (msg[0] === 'EVENT') {
-            if (eventShaped(msg[2], maxTags)) events.push(msg[2]); else dropped++;
-            if (++count >= maxEventsPerRelay) { finished++; end(); }
+            answering.add(ws); // begun to answer (a notice or AUTH alone is not an answer)
+            if (eventShaped(msg[2], maxTags)) {
+              events.push(msg[2]);
+              try { onEvent?.(msg[2]); } catch { /* the caller's own trouble */ }
+            } else dropped++;
+            if (++count >= maxEventsPerRelay) { finished++; cut(); }
           } else if (msg[0] === 'EOSE') { finished++; eose++; end(); }
           else if (msg[0] === 'CLOSED') { closed.push(typeof msg[2] === 'string' ? msg[2].slice(0, 200) : ''); end(); }
         };

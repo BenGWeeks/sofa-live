@@ -30,14 +30,14 @@ let phoneHold: Promise<void> | null = null;
 /** false: relays take it but none says OK. */
 let publishOk = true;
 
-async function start({ signedIn = true } = {}) {
+async function start({ signedIn = true, list = true } = {}) {
   store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
   reader = new FakeReader([
     liveEvent(host, { d: 'a', title: 'Goat cam', viewers: 30, streaming: 'https://tv.example.org/a.m3u8' }),
     // Names the goat farmer as its host, who never agreed (no proof).
     liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
     profileEvent(host, { name: 'Goat Farmer' }),
-    followsEvent(me, [friend.pk]),
+    ...(list ? [followsEvent(me, [friend.pk])] : []),
   ]);
   app = resetApp({
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
@@ -48,7 +48,7 @@ async function start({ signedIn = true } = {}) {
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
-  if (signedIn) await vi.waitFor(() => expect(app.follows?.has(friend.pk)).toBe(true));
+  if (signedIn) await vi.waitFor(() => expect(app.follows?.has(friend.pk) ?? false).toBe(list));
 }
 
 const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
@@ -155,9 +155,9 @@ describe('the Follow button', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('no list on the relays: says so, and nothing is signed or sent', async () => {
-    await start();
-    reader.events = reader.events.filter((e) => e.kind !== 3);
+  it('no list on the relays, and none known on this TV: says so, and nothing is signed or sent', async () => {
+    await start({ list: false });
+    await vi.waitFor(() => expect(app.follows).not.toBeNull());
     await openPlayer(`${host.pk}:a`);
     click($('follow'));
     await vi.waitFor(() => expect(toasts()).toContain('Couldn’t load your follow list, so nothing was changed'));
@@ -290,14 +290,18 @@ describe('the Follow button', () => {
     expect(signed).toHaveLength(0);
   });
 
-  it('GPT: no relay confirmed it; Follow again asks to send it again, and sends the same signed list (the phone isn’t asked again)', async () => {
+  it('GPT: no relay confirmed it; Follow again (even after a refresh) asks to send it again, and sends the same signed list (the phone isn’t asked again)', async () => {
     await start();
     await openPlayer(`${host.pk}:a`);
     await ask('Follow Goat Farmer?');
     publishOk = false;
     click(buttonNamed('Follow'));
     await vi.waitFor(() => expect(toasts().some((t) => t.startsWith('Your change may not have been saved'))).toBe(true));
+    // GPT: even after the account is read again, the button offers Follow (to send it again), not Unfollow.
+    await app.loadAccountData();
     flushSync();
+    expect(app.follows!.has(host.pk)).toBe(true);
+    expect($('follow')!.textContent!.trim()).toBe('Follow');
     publishOk = true;
     await ask('Follow Goat Farmer?');
     expect(dialogText()).toContain('No relay has confirmed your last change');

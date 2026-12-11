@@ -400,10 +400,10 @@ export const publishToRelays: Publisher = async (event, relays, { signal, WS, ma
   const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
   // An explicit OK false for this event (a duplicate is no refusal: the relay has it).
   const answeredBy = (url: string, data: string) => {
-    if (!data.startsWith('["OK"') || !data.includes(event.id)) return;
+    if (!data.includes('"OK"') || !data.includes(event.id)) return;
     try {
       const m = JSON.parse(data) as unknown[];
-      if (m[1] === event.id && m[2] === false && !(typeof m[3] === 'string' && m[3].startsWith('duplicate:'))) refused.add(normalizeURL(url));
+      if (Array.isArray(m) && m[0] === 'OK' && m[1] === event.id && m[2] === false && !(typeof m[3] === 'string' && m[3].startsWith('duplicate:'))) refused.add(normalizeURL(url));
     } catch { /* not an OK */ }
   };
   const result = () => ({

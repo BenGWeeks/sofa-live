@@ -20,7 +20,8 @@
 
   let { stream }: { stream: LiveStream } = $props();
   const name = $derived(displayName(stream.host, app.profiles.get(stream.host)));
-  const following = $derived(app.follows?.has(stream.host) ?? false);
+  // A change of this TV's own that no relay has confirmed shows as not yet made: pressing it again sends it again.
+  const following = $derived((app.follows?.has(stream.host) ?? false) !== app.followsUnsent.has(stream.host));
   let busy = $state(false);
   /** The first read, stopped when this player goes. */
   const reading = new AbortController();

@@ -20,7 +20,7 @@ export const POSTING_ONLY = ['Say something', 'Post to chat', 'Posted to chat', 
 /** Strings only the zaps' code holds. */
 export const ZAP_ONLY = ['/api/zap', 'receive zaps', 'Zapped', 'sign_event:9734', 'Approve the zap', 'Zap comment', 'Hide code'];
 /** Strings only Follow's code holds: with FOLLOWING on, the app must hold them. */
-export const FOLLOW_MARKERS = ['This updates your public Nostr follow list', 'Your list: ', 'sofa-live:follow-explained', 'sofa-live:follow-seen:', 'sofa-live-follow:'];
+export const FOLLOW_MARKERS = ['This updates your public Nostr follow list', 'Your list: ', 'sofa-live:follow-explained', 'sofa-live:follow-known:', 'sofa-live-follow:'];
 /** Strings no build may hold: a standing permission to sign follow lists (each is approved on the phone). */
 export const NEVER = ['sign_event:3'];
 /** Strings the app itself must hold: it is really there. */

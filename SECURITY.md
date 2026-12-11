@@ -87,14 +87,17 @@ the app's connection in your signer app), then tell us.
 - **Only Follow signs, and only when you ask:** chat posting and zaps are built but locked off in this
   version (the build is scanned for them), and reactions are not built. The chat is read-only. Follow and
   Unfollow change your public follow list: each change is confirmed on the TV and approved on your phone,
-  and is refused rather than made to a list that couldn't be read in full, or one older than the newest
-  this TV has seen. One change at a time (a Web Lock across windows, also taken by sign-out), worked out
-  from the list read under that lock, never from what the question showed. Every list it is sent is
-  recorded before anything is decided; the signed list is stored before it is sent; and each send first
-  checks nothing newer has been seen. The newest follow list and relay list seen for you, and the last
-  follow list signed for you, stay in this TV's storage after sign-out: they are public data (no key or
-  secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
-  public `wss://`) refuses the change rather than being left out.
+  and is refused rather than made to a list that couldn't be read in full. Every change is made to K,
+  the newest follow list this TV knows for you (kept in full, never expired: every checked list it has
+  been sent counts the moment it arrives, and every list it has sent), never to an older one. One change
+  at a time (a Web Lock across windows, also taken by sign-out), worked out from K under that lock, never
+  from what the question showed. The signed list is stored (and read back) before it is sent, and right
+  before signing and before each send it must still be K with exactly that one change, and your relay
+  list unchanged; else nothing more is sent. Storage that can't be read refuses the change. K, and the
+  newest relay list seen for you, stay in this TV's storage after sign-out: they are public data (no key
+  or secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
+  public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. The
+  TV's own clock is trusted: a new list is never dated more than 10 minutes past it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is

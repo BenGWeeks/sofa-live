@@ -14,12 +14,12 @@ import { bytesToHex } from 'nostr-tools/utils';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CLOCK_AHEAD, FollowCancelled, FollowRefused, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL, NOT_SENT,
-  NotAllowed, NOTHING_TO_CHANGE, OLDER_THAN_SEEN, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAY_LIST_OLDER, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CONFLICT, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE,
+  NOT_IN_FULL, NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
-  changedTags, coversRelays, dropPending, fitsPhoneSigning, followListTemplate, followMarkKey, keepMark, listAge, loadMark, loadPending, MARK_LAPSES_S, MAX_WRITE_RELAYS, markKey, newerThan, newestFollowList,
-  olderThanMark, pendingKey, savePending, SIGN_MAX_BYTES, writeRelays,
+  adoptKnown, changedTags, coversRelays, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
+  SIGN_MAX_BYTES, StorageBroken, unconfirmed, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
 import { ACCOUNT_KEY, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
 import { MAX_MESSAGE_CHARS, signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
@@ -121,9 +121,14 @@ describe('the pieces', () => {
   });
 
   it('write relays this TV won’t use (ws://, an IP address, a local name, credentials, not a URL): refused, named, never quietly left out', () => {
-    for (const bad of ['ws://plain.example.org', 'wss://localhost:7777', 'wss://192.168.1.5', 'wss://[::1]', 'wss://relay.local', 'wss://box.lan', 'wss://me:pw@relay.example.org', 'relay.example.org', 'https://web.example.org', '']) {
+    for (const bad of ['ws://plain.example.org', 'wss://localhost:7777', 'wss://192.168.1.5', 'wss://[::1]', 'wss://relay.local', 'wss://box.lan', 'wss://me:pw@relay.example.org', '192.168.1.5', 'localhost:7777', 'https://web.example.org', '']) {
       expect(writeRelays(relayList([['r', 'wss://good.example.org'], ['r', bad]])).refused, bad).toBe(bad);
     }
+  });
+
+  it('Fable: a bare host (no scheme) is taken as wss://, then the same rules', () => {
+    expect(writeRelays(relayList([['r', 'relay.example.org'], ['r', ' nos.example.org/ ', 'write'], ['r', 'wss://relay.example.org']])).relays).toEqual(['wss://relay.example.org', 'wss://nos.example.org/']);
+    expect(writeRelays(relayList([['r', 'relay.local']])).refused).toBe('relay.local');
   });
 
   it('write relays: up to 20, every one of them; more, and none (never some left out)', () => {
@@ -149,72 +154,83 @@ describe('the pieces', () => {
     expect(fits(LARGEST + 1)).toBe(false);
   });
 
-  it('the marks only rise (newer wins whatever the order), one per kind; storage that won’t keep one says so', () => {
-    const s = memory();
-    const older = list([], NOW - 100), newer = list([], NOW - 10);
-    expect(keepMark(s, 3, me.pk, newer, NOW)).toBe(true);
-    expect(keepMark(s, 3, me.pk, older, NOW)).toBe(true);
-    expect(loadMark(s, 3, me.pk, NOW)).toEqual({ at: newer.created_at, id: newer.id, seen: NOW });
-    const t = memory();
-    keepMark(t, 3, me.pk, older, NOW);
-    keepMark(t, 3, me.pk, newer, NOW);
-    expect(loadMark(t, 3, me.pk, NOW)!.id).toBe(newer.id);
-    expect(olderThanMark(s, 3, me.pk, older, NOW)).toBe(true);
-    expect(olderThanMark(s, 3, me.pk, newer, NOW)).toBe(false);
-    expect(olderThanMark(s, 3, me.pk, null, NOW)).toBe(true); // a list was seen: none now is older
-    expect(loadMark(s, 10002, me.pk, NOW)).toBeNull();
-    expect(markKey(10002, me.pk)).not.toBe(followMarkKey(me.pk));
-    expect(keepMark(s, 3, me.pk, null, NOW)).toBe(true); // nothing to keep
-    expect(keepMark({ ...memory(), setItem: () => { throw new Error('full'); } }, 3, me.pk, newer, NOW)).toBe(false);
-    expect(keepMark({ ...memory(), setItem: () => undefined }, 3, me.pk, newer, NOW)).toBe(false); // not kept (read back)
-  });
-
-  it('a mark not seen again for 30 days lapses; seen again, it is renewed', () => {
-    const s = memory();
-    const l = list([], NOW - 100);
-    keepMark(s, 3, me.pk, l, NOW);
-    expect(loadMark(s, 3, me.pk, NOW + MARK_LAPSES_S)).not.toBeNull();
-    expect(loadMark(s, 3, me.pk, NOW + MARK_LAPSES_S + 1)).toBeNull();
-    keepMark(s, 3, me.pk, l, NOW + 20 * 86_400);
-    expect(loadMark(s, 3, me.pk, NOW + MARK_LAPSES_S + 1)).not.toBeNull();
-  });
-
-  it('something newer than the base, other than this change, is a change meanwhile', () => {
-    const s = memory();
-    const base = list([], NOW - 100), mine = list([['p', A.pk]], NOW), theirs = list([['p', B.pk]], NOW - 50);
-    expect(newerThan(s, me.pk, base, mine.id, NOW)).toBe(false);
-    keepMark(s, 3, me.pk, mine, NOW);
-    expect(newerThan(s, me.pk, base, mine.id, NOW)).toBe(false);
-    const t = memory();
-    keepMark(t, 3, me.pk, theirs, NOW);
-    expect(newerThan(t, me.pk, base, mine.id, NOW)).toBe(true);
-  });
-
-  it('pending: kept with the list it was made from, and read back; not used once something newer than that is seen; a forged or someone else’s is not taken', () => {
+  it('K, the known list: kept in full, one record per person and kind, only ever moved to a newer list, and never lapses', () => {
     const store = new Map<string, string>();
     const s = memory(store);
-    const base = list([], NOW - 100), mine = list([['p', host.pk]], NOW - 5);
-    expect(savePending(s, me.pk, mine, base, signedEvent, NOW)).toBe(true);
-    expect(loadPending(s, me.pk, signedEvent, NOW)!.id).toBe(mine.id);
-    dropPending(s, me.pk, 'f'.repeat(64));
-    expect(loadPending(s, me.pk, signedEvent, NOW)!.id).toBe(mine.id);
-    // Something newer than its base (not itself) seen: not used (it would undo that).
-    keepMark(s, 3, me.pk, list([['p', A.pk]], NOW - 50), NOW);
-    expect(loadPending(s, me.pk, signedEvent, NOW)).toBeNull();
-    store.delete(followMarkKey(me.pk));
-    keepMark(s, 3, me.pk, mine, NOW); // itself: still used
-    expect(loadPending(s, me.pk, signedEvent, NOW)!.id).toBe(mine.id);
-    dropPending(s, me.pk, mine.id);
-    expect(loadPending(s, me.pk, signedEvent, NOW)).toBeNull();
-    const after = { at: base.created_at, id: base.id };
-    store.set(pendingKey(me.pk), JSON.stringify({ event: { ...mine, tags: [] }, after }));
-    expect(loadPending(s, me.pk, signedEvent, NOW)).toBeNull();
-    store.set(pendingKey(me.pk), JSON.stringify({ event: list([], NOW, '', stranger), after }));
-    expect(loadPending(s, me.pk, signedEvent, NOW)).toBeNull();
-    store.set(pendingKey(me.pk), '{nope');
-    expect(loadPending(s, me.pk, signedEvent, NOW)).toBeNull();
-    expect(savePending({ ...s, setItem: () => { throw new Error('full'); } }, me.pk, mine, base, signedEvent, NOW)).toBe(false);
-    expect(savePending({ ...memory(), setItem: () => undefined }, me.pk, mine, base, signedEvent, NOW)).toBe(false);
+    const older = list([], NOW - 100), newer = list([['p', A.pk]], NOW - 10);
+    expect(loadKnown(s, 3, me.pk, signedEvent)).toBeNull();
+    let k = observeKnown(null, newer)!;
+    expect(observeKnown(k, older)).toBeNull(); // older: no change
+    expect(observeKnown(k, newer)).toBeNull(); // itself: no change
+    saveKnown(s, 3, me.pk, k, signedEvent);
+    expect(JSON.parse(JSON.stringify(loadKnown(s, 3, me.pk, signedEvent)!.list))).toEqual(JSON.parse(JSON.stringify(newer))); // the whole list, not just a mark
+    k = observeKnown(observeKnown(null, older)!, newer)!;
+    expect(k.list.id).toBe(newer.id); // whatever the order
+    expect(knownKey(10002, me.pk)).not.toBe(knownKey(3, me.pk));
+    expect(loadKnown(s, 10002, me.pk, signedEvent)).toBeNull();
+    // No expiry: there is no clock in it at all.
+    expect(loadKnown.length).toBe(4);
+  });
+
+  it('K: storage that can’t be read, or holds something unreadable, forged or someone else’s, is an error (never “nothing”); one that won’t keep it says so', () => {
+    const store = new Map<string, string>();
+    const s = memory(store);
+    const k = observeKnown(null, list([], NOW - 100))!;
+    expect(() => loadKnown({ ...s, getItem: () => { throw new Error('SecurityError'); } }, 3, me.pk, signedEvent)).toThrow(StorageBroken);
+    for (const bad of ['{nope', 'null', JSON.stringify({ ...k, list: { ...k.list, tags: [['p', B.pk]] } }), JSON.stringify(observeKnown(null, list([], NOW, '', stranger))),
+      JSON.stringify(observeKnown(null, relayList([])))]) {
+      store.set(knownKey(3, me.pk), bad);
+      expect(() => loadKnown(s, 3, me.pk, signedEvent), bad.slice(0, 40)).toThrow(StorageBroken);
+    }
+    expect(() => saveKnown({ ...memory(), setItem: () => { throw new Error('full'); } }, 3, me.pk, k, signedEvent)).toThrow(StorageBroken);
+    expect(() => saveKnown({ ...memory(), setItem: () => undefined }, 3, me.pk, k, signedEvent)).toThrow(StorageBroken); // not kept (read back)
+  });
+
+  it('K and this TV’s own change: K at once; confirmed by an OK or a relay sending it back; certainly never delivered: back to what K was', () => {
+    const p = follows([A], NOW - 100), mine = follows([A, C], NOW);
+    const k = adoptKnown(observeKnown(null, p), mine, p);
+    expect(k.list.id).toBe(mine.id);
+    expect(unconfirmed(k)).toBe(true);
+    expect(unconfirmed(observeKnown(k, mine))).toBe(false); // a relay holds it
+    expect(unconfirmed(settleKnown(k, mine, 'ok'))).toBe(false);
+    expect(settleKnown(k, mine, 'gone')!.list.id).toBe(p.id);
+    // A second change on an unconfirmed first, never delivered: back to the first, still unconfirmed (never erased).
+    const second = follows([A, C, D], NOW + 1);
+    const back = settleKnown(adoptKnown(k, second, mine), second, 'gone')!;
+    expect(back.list.id).toBe(mine.id);
+    expect(unconfirmed(back)).toBe(true);
+    // K moved on meanwhile: settling an older change does nothing.
+    expect(settleKnown(observeKnown(k, follows([B], NOW + 5)), mine, 'gone')).toBeNull();
+  });
+
+  it('K: a list from another app dated between this TV’s unconfirmed change and the list it was made from is a conflict, kept until a newer list settles it', () => {
+    const p = follows([A], NOW - 100), mine = follows([A, C], NOW), theirs = follows([A, B], NOW - 50);
+    const k = observeKnown(adoptKnown(observeKnown(null, p), mine, p), theirs)!;
+    expect(k.conflict!.id).toBe(theirs.id);
+    expect(k.list.id).toBe(mine.id);
+    expect(observeKnown(k, follows([A, D], NOW - 60))).toBeNull(); // the first conflict stays
+    expect(observeKnown(k, follows([A, B, C], NOW + 10))!.conflict).toBeNull(); // newer: settled
+    expect(observeKnown(adoptKnown(observeKnown(null, p), mine, p), follows([B], NOW - 200))).toBeNull(); // older than its parent: no matter
+    // Never delivered after all: K goes back, taking the conflict in (it is newer than the parent).
+    expect(settleKnown(k, mine, 'gone')!.list.id).toBe(theirs.id);
+    // Confirmed changes are settled: an older list is no conflict.
+    expect(observeKnown(settleKnown(adoptKnown(observeKnown(null, p), mine, p), mine, 'ok'), theirs)).toBeNull();
+  });
+
+  it('G: what goes out is K with exactly the one change, made from K (or K itself, this TV’s own change); never in a conflict', () => {
+    const p = follows([A], NOW - 100), k = observeKnown(null, p)!;
+    const good = { tags: [['p', A.pk], ['p', C.pk]] };
+    expect(mayGo(k, good, p, C.pk, 'follow')).toBe(true);
+    expect(mayGo(k, { tags: [['p', C.pk]] }, p, C.pk, 'follow')).toBe(false); // A dropped
+    expect(mayGo(k, { tags: [['p', A.pk], ['p', C.pk], ['p', D.pk]] }, p, C.pk, 'follow')).toBe(false); // two changes
+    expect(mayGo(k, good, follows([], NOW - 200), C.pk, 'follow')).toBe(false); // made from something else
+    expect(mayGo(observeKnown(k, follows([A, B], NOW - 50)), good, p, C.pk, 'follow')).toBe(false); // K moved on
+    expect(mayGo(null, good, p, C.pk, 'follow')).toBe(false);
+    const mine = follows([A, C], NOW);
+    const adopted = adoptKnown(k, mine, p);
+    expect(mayGo(adopted, mine, p, C.pk, 'follow')).toBe(true); // K itself
+    expect(mayGo(observeKnown(adopted, follows([A, B], NOW - 50)), mine, p, C.pk, 'follow')).toBe(false); // conflict
+    expect(sameTags([['p', 'a']], [['p', 'a', '']])).toBe(false);
   });
 
   it('how long ago', () => {
@@ -225,7 +241,7 @@ describe('the pieces', () => {
 });
 
 /** A relay's answer: its events then EOSE; nothing (down); cut short (no EOSE), with or without events first; or something dropped. */
-type Answer = Event[] | 'down' | 'no-eose' | 'dropped' | { cut: Event[] } | { dropped: Event[] } | { closed: string };
+type Answer = Event[] | 'down' | 'no-eose' | 'dropped' | 'hang' | { cut: Event[] } | { dropped: Event[] } | { closed: string };
 /** Relays one by one, for follow lists (kind 3) and relay lists (10002). */
 class Relays implements RelayReader {
   by = new Map<string, Answer>();
@@ -241,7 +257,7 @@ class Relays implements RelayReader {
   outboxAsked: string[] = [];
   all(answer: Answer, relays = ALL) { for (const r of relays) this.by.set(r, answer); }
   allOutbox(answer: Answer, relays = ALL) { for (const r of relays) this.outbox.set(r, answer); }
-  async query(relays: string[], filters: Filter[], options?: { signal?: AbortSignal; maxMessageChars?: number }): Promise<QueryResult> {
+  async query(relays: string[], filters: Filter[], options?: { signal?: AbortSignal; maxMessageChars?: number; onEvent?: (e: Event) => void }): Promise<QueryResult> {
     const kinds = filters.flatMap((f) => f.kinds ?? []);
     const ok = (events: Event[]) => ({ events, complete: true, eose: relays.length, dropped: 0 });
     const follow = kinds.includes(3), outbox = kinds.includes(10002);
@@ -252,6 +268,7 @@ class Relays implements RelayReader {
     if (follow && this.hold) await this.hold;
     const what = (follow ? this.by : this.outbox).get(relays[0]!) ?? [];
     if (what === 'down') throw new Error('No relay answered');
+    if (what === 'hang') return new Promise((_r, reject) => options.signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
     if (what === 'no-eose') return { events: [], complete: true, eose: 0, dropped: 0 };
     if (what === 'dropped') return { events: [], complete: true, eose: 1, dropped: 1 };
     if ('cut' in what) return { events: what.cut, complete: true, eose: 0, dropped: 0 };
@@ -278,11 +295,18 @@ function tv({ account = ME as Account | null, phone, reader, relays: configured 
   const t = {
     publish: (async (_event, to) => ({ ok: [to[0]!], failed: to.slice(1), sent: to })) as Publish,
     /** Storage writes to these keys fail (full, or private mode). */
-    refuse: (_key: string) => false,
+    refuse: (_key: string, _value: string) => false,
+    /** Storage reads of these keys fail. */
+    unreadable: (_key: string) => false,
+    /** Told of each storage read (another window can write between them). */
+    onRead: (_key: string) => undefined as void,
   };
   const app = new LiveApp({
     reader: reader ?? net,
-    storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { if (t.refuse(k)) throw new Error('QuotaExceededError'); store.set(k, v); }, removeItem: (k) => void store.delete(k) },
+    storage: {
+      getItem: (k) => { t.onRead(k); if (t.unreadable(k)) throw new Error('SecurityError'); return store.get(k) ?? null; },
+      setItem: (k, v) => { if (t.refuse(k, v)) throw new Error('QuotaExceededError'); store.set(k, v); }, removeItem: (k) => void store.delete(k),
+    },
     now: () => now, config: async () => ({ relays: configured, version: 't' }), hls: fakeFactory, verify: signedEvent,
     phone: async (_a, template) => { asked.push(structuredClone(template)); return (phone ?? (async (tpl) => finalizeEvent(structuredClone(tpl), me.sk)))(template) as never; },
     publish: (event, to, options) => { sent.push({ event, relays: to, signal: options?.signal, mayPublish: options?.mayPublish }); return t.publish(event, to, options); },
@@ -290,7 +314,7 @@ function tv({ account = ME as Account | null, phone, reader, relays: configured 
     channel: bus ? bus.channel() : null,
   });
   apps.push(app);
-  return Object.assign(t, { app, relays: net, asked, sent, store, locks, mark: () => loadMark(memory(store), 3, me.pk, NOW) });
+  return Object.assign(t, { app, relays: net, asked, sent, store, locks, mark: () => loadKnown(memory(store), 3, me.pk, signedEvent)?.list ?? null, known: () => loadKnown(memory(store), 3, me.pk, signedEvent) });
 }
 
 /** Read, then (as if confirmed) commit. */
@@ -396,7 +420,7 @@ describe('Follow and Unfollow', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk]);
   });
 
-  it('GPT: a read that fails its quorum still keeps the newest list it saw as the mark; a later stale read is refused', async () => {
+  it('GPT: a read that fails its quorum still takes the newest list it saw into K; a later stale read builds on K', async () => {
     const t = tv();
     await t.app.start();
     const newer = follows([A, B], NOW - 100);
@@ -405,29 +429,30 @@ describe('Follow and Unfollow', () => {
     await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_FOLLOW_LIST);
     expect(t.mark()!.id).toBe(newer.id);
     t.relays.all([follows([A], NOW - 500)]);
-    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(OLDER_THAN_SEEN);
-    expect(t.asked).toHaveLength(0);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('the high-water mark: a list newer than the relays now send was seen at sign-in, so the stale one is refused', async () => {
+  it('K: a list newer than the relays now send was seen at sign-in, so the change is made to it', async () => {
     const t = tv();
     t.relays.startup = [list([['p', friend.pk], ['p', other.pk]], NOW - 50)];
     await t.app.start();
     await t.app.loadAccountData();
     t.relays.all([list([['p', friend.pk]], NOW - 900)]);
     t.relays.by.set(R[0]!, 'down');
-    await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(OLDER_THAN_SEEN);
-    expect(t.asked).toHaveLength(0);
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([friend.pk, other.pk, host.pk]);
   });
 
-  it('GPT: sent with no OK, then the next change: it builds on the list sent (pending), never the one before', async () => {
+  it('GPT: sent with no OK, then the next change: it builds on the list sent (K), never the one before', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
     await expect(change(t, B.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
     const first = t.sent[0]!.event;
-    expect(loadPending(memory(t.store), me.pk, signedEvent, NOW)!.id).toBe(first.id); // kept before it was sent
+    expect(t.known()!.list.id).toBe(first.id); // kept before it was sent
+    expect(unconfirmed(t.known())).toBe(true);
     // The relays still send only [A].
     t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
     expect(await change(t, C.pk, 'follow')).toBe('followed');
@@ -448,7 +473,7 @@ describe('Follow and Unfollow', () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
-    t.refuse = (k) => k === followMarkKey(me.pk);
+    t.refuse = (k) => k === knownKey(3, me.pk);
     await expect(change(t, B.pk, 'follow')).rejects.toThrow(NO_STORAGE);
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(NO_STORAGE);
     expect(t.asked).toHaveLength(0);
@@ -458,7 +483,7 @@ describe('Follow and Unfollow', () => {
     await u.app.start();
     u.relays.all([follows([A], NOW - 100)]);
     u.relays.allOutbox([relayList([['r', R[0]!]])]);
-    u.refuse = (k) => k === markKey(10002, me.pk);
+    u.refuse = (k) => k === knownKey(10002, me.pk);
     await expect(change(u, B.pk, 'follow')).rejects.toThrow(NO_STORAGE);
     expect(u.asked).toHaveLength(0);
   });
@@ -589,24 +614,28 @@ describe('Follow and Unfollow', () => {
     expect(t.asked[0]!.created_at).toBe(NOW + 201);
   });
 
-  it('this TV’s clock more than an hour ahead of every event it has checked: refused before the phone', async () => {
+  it('Fable S7: the OS clock is trusted; a quiet night (nothing new for hours, a list a year old) is no reason to refuse', async () => {
     const t = tv();
-    t.relays.live = [liveEvent(host, { at: NOW - 2 * 3600 })];
+    t.relays.live = [liveEvent(host, { at: NOW - 8 * 3600 })];
     await t.app.start();
-    t.relays.all([follows([A], NOW - 300 * 86_400)]);
-    await expect(change(t, B.pk, 'follow')).rejects.toThrow(CLOCK_AHEAD);
-    // The person's own events don't count (this TV may have dated them).
-    t.app.verify(list([], NOW));
-    await expect(change(t, B.pk, 'follow')).rejects.toThrow(CLOCK_AHEAD);
-    expect(t.asked).toHaveLength(0);
-    // Any other checked event does (a chat message, say).
-    t.app.verify(finalizeEvent({ kind: 1311, created_at: NOW - 600, tags: [], content: 'hi' }, stranger.sk));
+    t.relays.all([follows([A], NOW - 365 * 86_400)]);
     expect(await change(t, B.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.created_at).toBe(NOW);
+  });
+
+  it('a list dated ahead of this TV’s clock: up to 10 minutes, dated just after it; more, refused before the phone, saying why', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW + 599)]);
+    expect(await change(t, B.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.created_at).toBe(NOW + 600);
     const u = tv();
-    u.relays.live = [liveEvent(host, { at: NOW - 1800 })];
     await u.app.start();
-    u.relays.all([follows([A], NOW - 300 * 86_400)]);
-    expect(await change(u, B.pk, 'follow')).toBe('followed');
+    u.relays.all([follows([A], NOW + 600)]);
+    await expect(u.app.prepareFollow(B.pk, 'follow', u.app.pairing)).rejects.toThrow(FUTURE_DATED);
+    u.relays.all([follows([A], NOW + 30 * 86_400)]); // GPT: never a list dated a month ahead
+    await expect(change(u, B.pk, 'follow')).rejects.toThrow(FUTURE_DATED);
+    expect(u.asked).toHaveLength(0);
   });
 
   it('at the limit: one short of it, followed, is signed; at it, refused before the question (prepare), nothing asked', async () => {
@@ -671,7 +700,7 @@ describe('Follow and Unfollow', () => {
     expect((await t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).tags).not.toBeNull();
   });
 
-  it('a relay list seen before and missing now (or older): refused', async () => {
+  it('a relay list seen before and missing now (or older): K’s relays are still read and sent to', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -679,10 +708,12 @@ describe('Follow and Unfollow', () => {
     t.relays.by.set('wss://w.example.org', [follows([A], NOW - 100)]);
     await t.app.prepareFollow(B.pk, 'follow', t.app.pairing);
     t.relays.allOutbox([]);
-    await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAY_LIST_OLDER);
+    t.relays.asked = [];
+    expect((await t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).readFrom).toContain('wss://w.example.org');
     t.relays.allOutbox([relayList([], NOW - 900)]);
-    await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAY_LIST_OLDER);
-    expect(t.asked).toHaveLength(0);
+    expect(await change(t, B.pk, 'follow')).toBe('followed');
+    expect(t.relays.asked).toContain('wss://w.example.org');
+    expect(t.sent[0]!.relays).toContain('wss://w.example.org');
   });
 
   it('GPT: nine write relays, all read and sent to; more than twenty, refused', async () => {
@@ -722,15 +753,16 @@ describe('Follow and Unfollow', () => {
     expect(t.sent).toHaveLength(0);
   });
 
-  it('sent, but no relay said OK: “may not have been saved”, kept; never sent: “nothing was changed”, forgotten; the follows row as it was', async () => {
+  it('sent, but no relay said OK: “may not have been saved”, kept as K; never sent: “nothing was changed”, K as it was; the row shows K, its button sends again', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
     await t.app.prepareFollow(A.pk, 'follow', t.app.pairing); // the row from the list
-    const pending = () => loadPending(memory(t.store), me.pk, signedEvent, NOW)?.id;
+    const pending = () => (unconfirmed(t.known()) ? t.known()!.list.id : undefined);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: [] });
     await expect(change(t, B.pk, 'follow')).rejects.toThrow(NOT_SENT);
     expect(pending()).toBeUndefined();
+    expect(t.app.follows!.has(B.pk)).toBe(false);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: [to[0]!] });
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
     expect(pending()).toBe(t.sent[1]!.event.id);
@@ -738,7 +770,8 @@ describe('Follow and Unfollow', () => {
     await expect(change(t, D.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
     expect(pending()).toBe(t.sent[2]!.event.id);
     expect(pks(t.sent[2]!.event.tags)).toEqual([A.pk, C.pk, D.pk]); // built on the one before
-    expect(t.app.follows!.has(D.pk)).toBe(false);
+    expect(t.app.follows!.has(D.pk)).toBe(true);
+    expect([...t.app.followsUnsent]).toEqual([D.pk]);
   });
 
   it('Fable: stopped after it was sent but before any OK: “may not have been saved”, and the list sent is kept', async () => {
@@ -752,7 +785,8 @@ describe('Follow and Unfollow', () => {
       queueMicrotask(() => stop.abort());
     });
     await expect(t.app.commitFollow(plan, stop.signal)).rejects.toThrow(MAYBE_SAVED);
-    expect(loadPending(memory(t.store), me.pk, signedEvent, NOW)!.id).toBe(t.sent[0]!.event.id);
+    expect(t.known()!.list.id).toBe(t.sent[0]!.event.id);
+    expect(unconfirmed(t.known())).toBe(true);
   });
 
   it('signed out in another window while sending: each send checks the account; the sending is stopped', async () => {
@@ -944,7 +978,7 @@ describe('round three: the invariants, replayed', () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, D], NOW - 100)]);
-    t.refuse = (k) => k === pendingKey(me.pk);
+    t.refuse = (k, v) => k === knownKey(3, me.pk) && v.includes('"confirmed":false'); // only the list about to be sent
     await expect(change(t, B.pk, 'follow')).rejects.toThrow(NO_STORAGE);
     expect(t.asked).toHaveLength(1); // signed, but never sent
     expect(t.sent).toHaveLength(0);
@@ -966,7 +1000,7 @@ describe('round three: the invariants, replayed', () => {
     }
   });
 
-  it('GPT P1 #2 (I1): a read refused for a drop still records the newer list it was sent; a later stale read is refused', async () => {
+  it('GPT P1 #2 (I1): a read refused for a drop still takes the newer list it was sent into K; a later stale read builds on it', async () => {
     const t = tv();
     await t.app.start();
     const newer = follows([A, B], NOW - 100);
@@ -975,18 +1009,20 @@ describe('round three: the invariants, replayed', () => {
     await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(NOT_IN_FULL);
     expect(t.mark()!.id).toBe(newer.id);
     t.relays.by.set(R[1]!, [follows([A], NOW - 500)]);
-    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(OLDER_THAN_SEEN);
-    expect(t.asked).toHaveLength(0);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1 #2 (I1): the same for the relay list: the newer one, sent with a drop, is recorded', async () => {
+  it('GPT P1 #2 (I1): the same for the relay list: the newer one, sent with a drop, is K; its write relay is read after', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
     t.relays.outbox.set(R[0]!, { dropped: [relayList([['r', 'wss://w.example.org']], NOW - 100)] });
     await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAY_LIST_NOT_IN_FULL);
     t.relays.outbox.set(R[0]!, []);
-    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAY_LIST_OLDER);
+    t.relays.by.set('wss://w.example.org', [follows([A, B], NOW - 100)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
   it('GPT P1 #4 (I3): a newer list recorded while the publisher connects (a refresh in this window) stops the sending; the row keeps it', async () => {
@@ -1000,7 +1036,7 @@ describe('round three: the invariants, replayed', () => {
       return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
     };
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(CHANGED_MEANWHILE);
-    expect(loadPending(memory(t.store), me.pk, signedEvent, NOW)).toBeNull(); // never sent: forgotten
+    expect(t.mark()!.id).toBe(newer.id); // never sent: K goes back, and takes [A, B] in
     expect([...t.app.follows!].sort()).toEqual([A.pk, B.pk].sort());
     // Our own change, recorded (another window saw a relay take it), doesn't stop it.
     const u = tv();
@@ -1008,7 +1044,7 @@ describe('round three: the invariants, replayed', () => {
     u.relays.all([follows([A], NOW - 100)]);
     u.publish = async (e, to, options) => {
       await u.app.loadAccountData(); // nothing newer
-      u.store.set(followMarkKey(me.pk), JSON.stringify({ at: e.created_at, id: e.id, seen: NOW }));
+      saveKnown(memory(u.store), 3, me.pk, observeKnown(loadKnown(memory(u.store), 3, me.pk, signedEvent), e)!, signedEvent);
       return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
     };
     expect(await change(u, C.pk, 'follow')).toBe('followed');
@@ -1064,7 +1100,8 @@ describe('round three: the invariants, replayed', () => {
     t.relays.all([follows([A], NOW - 100)]);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to, rejected: to });
     await expect(change(t, B.pk, 'follow')).rejects.toThrow(REJECTED);
-    expect(loadPending(memory(t.store), me.pk, signedEvent, NOW)).toBeNull();
+    expect(unconfirmed(t.known())).toBe(false);
+    expect(pks(t.mark()!.tags)).toEqual([A.pk]); // K as it was
     t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to, rejected: [] });
     const plan = await t.app.prepareFollow(B.pk, 'follow', t.app.pairing);
     expect(plan.tags).not.toBeNull();
@@ -1073,7 +1110,8 @@ describe('round three: the invariants, replayed', () => {
     // Some refused, some didn't answer: uncertain, kept.
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to, rejected: to.slice(1) });
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
-    expect(loadPending(memory(t.store), me.pk, signedEvent, NOW)!.id).toBe(t.sent.at(-1)!.event.id);
+    expect(t.known()!.list.id).toBe(t.sent.at(-1)!.event.id);
+    expect(unconfirmed(t.known())).toBe(true);
   });
 
   it('GPT: no OK at all, then the same Follow again: the list already signed is sent again (no new signature), not “already following”', async () => {
@@ -1098,14 +1136,19 @@ describe('round three: the invariants, replayed', () => {
     await expect(t.app.commitFollow(after)).rejects.toThrow(NOTHING_TO_CHANGE);
   });
 
-  it('a mark stranded for 30 days (no relay has it any more) lapses; Follow works again', async () => {
+  it('relays that lost K (none holds it now, or only older lists): the change is still made to K, never refused', async () => {
     const t = tv();
+    t.relays.startup = [follows([A, B], NOW - 50)];
     await t.app.start();
-    t.store.set(followMarkKey(me.pk), JSON.stringify({ at: NOW - 50, id: 'e'.repeat(64), seen: NOW - MARK_LAPSES_S - 1 }));
-    t.relays.all([follows([A], NOW - 100)]);
-    expect(await change(t, B.pk, 'follow')).toBe('followed');
-    t.store.set(followMarkKey(me.pk), JSON.stringify({ at: NOW + 50, id: 'e'.repeat(64), seen: NOW - 86_400 }));
-    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(OLDER_THAN_SEEN);
+    await t.app.loadAccountData();
+    t.relays.all([]); // every relay lost it
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+    t.relays.all([follows([A], NOW - 900)]); // or holds only an older one, a year on
+    const later = tv({ store: t.store, net: t.relays, now: NOW + 365 * 86_400 });
+    await later.app.start();
+    expect(await change(later, D.pk, 'follow')).toBe('followed');
+    expect(pks(later.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk, D.pk]);
   });
 
   it('GPT: two sign-ins queued behind one account: the second waits for the account installed meanwhile', async () => {
@@ -1128,6 +1171,257 @@ describe('round three: the invariants, replayed', () => {
     await heldB;
     expect(await c).toBe(true);
     expect(JSON.parse(t.store.get(ACCOUNT_KEY)!).pubkey).toBe(C.pk);
+  });
+});
+
+describe('round four: K and G, replayed (GPT report d, Fable)', () => {
+  /** [A] on every relay; Follow C sent with no OK: K is [A, C], unconfirmed, made from [A]. */
+  async function uncertain() {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    expect(unconfirmed(t.known())).toBe(true);
+    return t;
+  }
+
+  it('GPT headline / Fable N2: a resend is judged from its own parent: [A, B] seen meanwhile (dated between) stops it; B is never shown and then taken away', async () => {
+    const t = await uncertain();
+    t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
+    t.relays.startup = [follows([A, B], NOW - 50)];
+    await t.app.loadAccountData(); // a refresh verifies [A, B]
+    expect(t.known()!.conflict!.id).toBe(t.relays.startup[0]!.id);
+    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(CONFLICT);
+    await expect(t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).rejects.toThrow(CONFLICT);
+    expect(t.sent).toHaveLength(1); // never sent again
+    expect(t.asked).toHaveLength(1);
+    // A newer list (made in another app) settles it: changes are made to that.
+    t.relays.all([follows([A, B, C], NOW + 5)]);
+    expect(await change(t, D.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[1]!.tags)).toEqual([A.pk, B.pk, C.pk, D.pk]);
+  });
+
+  it('GPT headline, during the resend: [A, B] arrives while it is being sent; that send never happens', async () => {
+    const t = await uncertain();
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(plan.resend).toBe(true);
+    t.publish = async (_e, to, options) => {
+      t.relays.startup = [follows([A, B], NOW - 50)];
+      await t.app.loadAccountData();
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(t.app.commitFollow(plan)).rejects.toThrow(CHANGED_MEANWHILE);
+    expect(t.known()!.conflict).not.toBeNull(); // still unresolved: nothing more is changed until it is
+  });
+
+  it('GPT P1: Back while one relay has answered [A, B] and another hasn’t: [A, B] is kept; the next Follow C keeps B', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all('hang');
+    t.relays.by.set(R[0]!, [follows([A, B], NOW - 50)]);
+    const back = new AbortController();
+    const reading = t.app.prepareFollow(C.pk, 'follow', t.app.pairing, back.signal);
+    await vi.waitFor(() => expect(t.relays.asked).toHaveLength(ALL.length));
+    back.abort();
+    await expect(reading).rejects.toBeInstanceOf(FollowCancelled);
+    expect(pks(t.mark()!.tags)).toEqual([A.pk, B.pk]);
+    t.relays.all([follows([A], NOW - 500)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+  });
+
+  it('GPT P1: storage won’t keep what a refresh saw: the row and Follow still count it (never a stale list built on); Follow refuses until storage keeps it', async () => {
+    const t = tv();
+    t.relays.startup = [follows([A, B], NOW - 50)];
+    t.refuse = (k) => k === knownKey(3, me.pk);
+    await t.app.start();
+    await t.app.loadAccountData();
+    expect([...t.app.follows!].sort()).toEqual([A.pk, B.pk].sort());
+    t.relays.all([follows([A], NOW - 500)]);
+    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_STORAGE);
+    t.relays.startup = [follows([A], NOW - 500)];
+    await t.app.loadAccountData(); // a stale refresh
+    expect([...t.app.follows!].sort()).toEqual([A.pk, B.pk].sort());
+    t.refuse = () => false;
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+  });
+
+  it('GPT P1: storage that can’t be read once is an error, never “nothing”: a stale list never overwrites K', async () => {
+    const t = tv();
+    t.relays.startup = [follows([A, B], NOW - 50)];
+    await t.app.start();
+    await t.app.loadAccountData();
+    let fails = 1;
+    t.unreadable = (k) => k === knownKey(3, me.pk) && fails-- > 0;
+    t.relays.startup = [follows([A], NOW - 500)];
+    await t.app.loadAccountData();
+    expect(pks(t.mark()!.tags)).toEqual([A.pk, B.pk]);
+    t.unreadable = (k) => k === knownKey(3, me.pk);
+    t.relays.all([follows([A], NOW - 500)]);
+    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_STORAGE);
+    t.unreadable = () => false;
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+  });
+
+  it('GPT P1: a list seen while K’s lock is busy (not yet written) still stops the send', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    let mayPublish = true;
+    t.publish = async (_e, to, options) => {
+      let release!: () => void;
+      const held = t.locks!.request(`sofa-live-known:${me.pk}`, { mode: 'exclusive' }, () => new Promise<void>((r) => { release = r; }));
+      await vi.waitFor(() => expect(release).toBeDefined());
+      t.relays.startup = [follows([A, B], NOW + 5)];
+      const refresh = t.app.loadAccountData(); // its write waits for the lock
+      await new Promise((r) => setTimeout(r, 5));
+      mayPublish = options!.mayPublish!();
+      release();
+      await held;
+      await refresh;
+      return mayPublish ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CHANGED_MEANWHILE);
+    expect(mayPublish).toBe(false);
+    expect(pks(t.mark()!.tags)).toEqual([A.pk, B.pk]);
+  });
+
+  it('GPT P1: sent to one relay, then a conflict arrives before the next: the next send stops, and it is no ordinary success', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.publish = async (_e, to, options) => {
+      const sent = [to[0]!]; // the first relay takes it and says OK
+      t.relays.startup = [follows([A, B], NOW - 50)];
+      await t.app.loadAccountData();
+      for (const r of to.slice(1)) if (options!.mayPublish!()) sent.push(r);
+      return { ok: [to[0]!], failed: to.slice(1), sent };
+    };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CHANGED_WHILE_SENDING);
+    expect(t.sent).toHaveLength(1);
+    await expect(t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).rejects.toThrow(CONFLICT);
+  });
+
+  it('GPT: a newer relay list (naming a relay that is down) seen while sending stops the send', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.relays.allOutbox([relayList([['r', R[0]!]], NOW - 100)]);
+    t.publish = async (_e, to, options) => {
+      t.relays.allOutbox([relayList([['r', R[0]!], ['r', 'wss://w.example.org']], NOW - 10)]);
+      t.relays.by.set('wss://w.example.org', 'down');
+      await expect(t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).rejects.toThrow(writeRelaySilent('wss://w.example.org'));
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
+  });
+
+  it('GPT P1: a second change that is refused everywhere, or never leaves, doesn’t erase the first uncertain one; nor does a refused resend', async () => {
+    for (const second of [
+      async (_e: Event, to: string[]) => ({ ok: [], failed: to, sent: to, rejected: to }),
+      async (_e: Event, to: string[]) => ({ ok: [], failed: to, sent: [] }),
+    ] as Publish[]) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 100)]);
+      t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+      await expect(change(t, B.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+      const first = t.sent[0]!.event;
+      t.publish = second;
+      await expect(change(t, C.pk, 'follow')).rejects.toBeInstanceOf(FollowRefused);
+      expect(t.known()!.list.id).toBe(first.id);
+      expect(unconfirmed(t.known())).toBe(true);
+      await expect(change(t, B.pk, 'follow')).rejects.toBeInstanceOf(FollowRefused); // the resend, refused too
+      expect(t.known()!.list.id).toBe(first.id);
+      t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
+      expect(await change(t, D.pk, 'follow')).toBe('followed');
+      expect(pks(t.sent.at(-1)!.event.tags)).toEqual([A.pk, B.pk, D.pk]);
+    }
+  });
+
+  it('GPT P1: an older list from another app, dated between an uncertain change and its parent: refused, rather than one of them dropped', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    await expect(change(t, B.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    t.relays.by.set(R[1]!, [follows([A, D], NOW - 50)]);
+    t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CONFLICT);
+    expect(t.asked).toHaveLength(1);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('G before signing: another window’s newer list, written just after the read under the lock, and the phone is never asked', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    const read = t.relays.asked.length;
+    t.onRead = (k) => {
+      // The commit's read is done (every relay asked again): the account check after it is when another window writes.
+      if (k === ACCOUNT_KEY && t.relays.asked.length === 2 * read) {
+        t.onRead = () => undefined;
+        saveKnown(memory(t.store), 3, me.pk, observeKnown(loadKnown(memory(t.store), 3, me.pk, signedEvent), follows([A, B], NOW - 50))!, signedEvent);
+      }
+    };
+    await expect(t.app.commitFollow(plan)).rejects.toThrow(CHANGED_MEANWHILE);
+    expect(t.asked).toHaveLength(0);
+    expect(t.sent).toHaveLength(0);
+  });
+
+  it('a newer relay list found by the read after signing: nothing is kept or sent (relays changed)', async () => {
+    const t = tv({ phone: async (tpl) => { t.relays.allOutbox([relayList([['r', R[0]!]], NOW - 10)]); return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.relays.allOutbox([relayList([['r', R[1]!]], NOW - 100)]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
+    expect(t.sent).toHaveLength(0);
+    expect(pks(t.mark()!.tags)).toEqual([A.pk]);
+  });
+
+  it('“send again” is only for the person this TV’s unconfirmed change was about; anyone else already in the list is just that', async () => {
+    const t = await uncertain();
+    const plan = await t.app.prepareFollow(A.pk, 'follow', t.app.pairing);
+    expect(plan.resend).toBe(false);
+    await expect(t.app.commitFollow(plan)).rejects.toThrow(NOTHING_TO_CHANGE);
+    expect(t.sent).toHaveLength(1);
+    expect((await t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).resend).toBe(true);
+  });
+
+  it('Fable: a bare host in the relay list is read and sent to as wss://', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', 'w.example.org']])]);
+    t.relays.by.set('wss://w.example.org', [follows([A, B], NOW - 100)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+    expect(t.sent[0]!.relays).toContain('wss://w.example.org');
+  });
+
+  it('GPT: sign-in queued while the stored account goes A → B → A: no lock is held while another is asked for, so it never stalls', async () => {
+    const locks = new FakeLocks();
+    const t = tv({ locks });
+    await t.app.start();
+    let releaseA!: () => void, releaseB!: () => void;
+    const heldA = locks.request(`sofa-live-follow:${me.pk}`, { mode: 'exclusive' }, () => new Promise<void>((r) => { releaseA = r; }));
+    const heldB = locks.request(`sofa-live-follow:${B.pk}`, { mode: 'exclusive' }, () => new Promise<void>((r) => { releaseB = r; }));
+    const c = t.app.signIn({ pubkey: C.pk, session: SESSION });
+    await new Promise((r) => setTimeout(r, 5));
+    t.store.set(ACCOUNT_KEY, JSON.stringify({ ...ME, pubkey: B.pk })); // B signed in elsewhere
+    releaseA();
+    await heldA;
+    await new Promise((r) => setTimeout(r, 5));
+    t.store.set(ACCOUNT_KEY, JSON.stringify(ME)); // and A again
+    releaseB();
+    await heldB;
+    expect(await c).toBe(true);
+    expect(JSON.parse(t.store.get(ACCOUNT_KEY)!).pubkey).toBe(C.pk);
+    expect(locks.held.size).toBe(0);
   });
 });
 
@@ -1177,12 +1471,14 @@ describe('the follows row', () => {
 });
 
 describe('across windows', () => {
-  it('another window sends a change: this one’s follows row reads the list again', async () => {
+  it('another window changes K: this one’s follows row shows it', async () => {
     const t = tv();
     await t.app.start();
+    await t.app.loadAccountData();
     const stop = t.app.watchAccount(window);
-    t.relays.startup = [list([['p', friend.pk], ['p', host.pk]], NOW - 5)];
-    window.dispatchEvent(new StorageEvent('storage', { key: followMarkKey(me.pk) }));
+    expect(t.app.follows?.has(host.pk) ?? false).toBe(false);
+    saveKnown(memory(t.store), 3, me.pk, observeKnown(null, list([['p', friend.pk], ['p', host.pk]], NOW - 5))!, signedEvent); // the other window's K
+    window.dispatchEvent(new StorageEvent('storage', { key: knownKey(3, me.pk) }));
     await vi.waitFor(() => expect(t.app.follows?.has(host.pk)).toBe(true));
     stop();
   });
@@ -1190,14 +1486,14 @@ describe('across windows', () => {
 
 describe('the real reader, over fake sockets', () => {
   /** Each relay answers a REQ for kind 3 with its script (events, then EOSE unless told otherwise); kind 10002 with `outbox`'s (else nothing). */
-  function relaysAnswer(script: Record<string, (Event | 'EOSE' | 'CLOSED')[]>, outbox: Record<string, (Event | 'EOSE' | 'CLOSED')[]> = {}) {
+  function relaysAnswer(script: Record<string, (Event | 'EOSE' | 'CLOSED' | 'NOTICE')[]>, outbox: Record<string, (Event | 'EOSE' | 'CLOSED')[]> = {}) {
     FakeSocket.onSend = (ws, msg) => {
       if (msg[0] === 'EVENT') { const e = msg[1] as Event; queueMicrotask(() => ws.receive(['OK', e.id, true, ''])); return; }
       if (msg[0] !== 'REQ') return;
       const sub = msg[1] as string, filter = msg[2] as Filter;
       const answer = filter.kinds?.includes(3) ? script[ws.url] ?? ['EOSE'] : filter.kinds?.includes(10002) ? outbox[ws.url] ?? ['EOSE'] : ['EOSE'];
       queueMicrotask(() => {
-        for (const m of answer) ws.receive(m === 'EOSE' ? ['EOSE', sub] : m === 'CLOSED' ? ['CLOSED', sub, 'error'] : ['EVENT', sub, m]);
+        for (const m of answer) ws.receive(m === 'EOSE' ? ['EOSE', sub] : m === 'CLOSED' ? ['CLOSED', sub, 'error'] : m === 'NOTICE' ? ['NOTICE', 'hello'] : ['EVENT', sub, m]);
       });
     };
   }
@@ -1285,6 +1581,57 @@ describe('the real reader, over fake sockets', () => {
     const r = await reader().query([R[0]!], [{ kinds: [3] }], { ...FOLLOW_READ, maxChars: 2000 });
     expect(r.dropped).toBeGreaterThan(0);
     expect(r.events).toEqual([]);
+  });
+
+  it('GPT P1, real reader: 28 notices, or eight stale lists, before the newer one: the relay is cut off, which is a drop, so refused', async () => {
+    const stale = follows([A], NOW - 500), newer = follows([A, B], NOW - 50);
+    for (const first of [Array<'NOTICE'>(28).fill('NOTICE'), Array.from({ length: 8 }, (_, i) => follows([A], NOW - 600 - i))]) {
+      relaysAnswer({ ...Object.fromEntries(ALL.map((r) => [r, [stale, 'EOSE']])), [R[0]!]: [...first, newer, 'EOSE'] });
+      const t = tv({ reader: reader() });
+      await t.app.start();
+      await expect(change(t, C.pk, 'follow')).rejects.toThrow(NOT_IN_FULL);
+      expect(t.asked).toHaveLength(0);
+    }
+  });
+
+  it('the reader: every cutoff (messages, events, all characters, time) reports a drop; a relay that ends its own answer doesn’t', async () => {
+    const r = reader();
+    const filter = [{ kinds: [3], authors: [me.pk] }];
+    const one = follows([A], NOW - 500);
+    relaysAnswer({ [R[0]!]: Array<'NOTICE'>(29).fill('NOTICE') });
+    expect((await r.query([R[0]!], filter, { maxEventsPerRelay: 8, maxWaitMs: 500 })).dropped).toBe(1);
+    relaysAnswer({ [R[0]!]: Array.from({ length: 3 }, () => one) });
+    expect((await r.query([R[0]!], filter, { maxEventsPerRelay: 3, maxWaitMs: 500 })).dropped).toBe(1);
+    relaysAnswer({ [R[0]!]: [one, one] });
+    expect((await r.query([R[0]!], filter, { maxChars: JSON.stringify(one).length + 10, maxWaitMs: 500 })).dropped).toBe(1);
+    relaysAnswer({ [R[0]!]: [one] }); // then nothing: cut off by the time limit
+    expect((await r.query([R[0]!], filter, { maxWaitMs: 50 })).dropped).toBe(1);
+    relaysAnswer({ [R[0]!]: [] }); // says nothing at all: no answer, but nothing cut off
+    expect((await r.query([R[0]!], filter, { maxWaitMs: 50 })).dropped).toBe(0);
+    relaysAnswer({ [R[0]!]: ['NOTICE'] }); // a notice alone is no answer begun
+    expect((await r.query([R[0]!], filter, { maxWaitMs: 50 })).dropped).toBe(0);
+    relaysAnswer({ [R[0]!]: [one, 'EOSE'] });
+    expect((await r.query([R[0]!], filter, { maxWaitMs: 500 })).dropped).toBe(0);
+    relaysAnswer({ [R[0]!]: [one, 'CLOSED'] });
+    expect((await r.query([R[0]!], filter, { maxWaitMs: 500 })).dropped).toBe(0);
+  });
+
+  it('GPT P1, real reader: Back after a relay sent [A, B] but before it finished: [A, B] is in K at once; the next Follow C keeps B', async () => {
+    const newer = follows([A, B], NOW - 50);
+    relaysAnswer(Object.fromEntries(ALL.map((r) => [r, [follows([A], NOW - 500), 'EOSE']])));
+    const t = tv({ reader: reader() });
+    await t.app.start();
+    await t.app.loadAccountData();
+    expect(pks(t.mark()!.tags)).toEqual([A.pk]);
+    relaysAnswer({ [R[0]!]: [newer] }); // no EOSE: still answering
+    const back = new AbortController();
+    const reading = t.app.prepareFollow(C.pk, 'follow', t.app.pairing, back.signal);
+    await vi.waitFor(() => expect(t.mark()?.id).toBe(newer.id));
+    back.abort();
+    await expect(reading).rejects.toBeInstanceOf(FollowCancelled);
+    relaysAnswer(Object.fromEntries(ALL.map((r) => [r, [follows([A], NOW - 500), 'EOSE']])));
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
   it('a relay list over the cap on any relay: dropped, so refused', async () => {
@@ -1409,6 +1756,14 @@ describe('the real publisher, over fake sockets', () => {
     const result = await publishToRelays(e, [R[0]!, R[1]!, R[2]!], { WS, signal: stop.signal });
     expect(result.rejected).toEqual([R[0]!]);
     expect(result.sent).toHaveLength(3);
+  });
+
+  it('GPT: OK false with spaces in its JSON is a refusal all the same', async () => {
+    const e = event();
+    FakeSocket.onSend = (ws, msg) => { if (msg[0] === 'EVENT') queueMicrotask(() => ws.receive(` [ "OK" , "${e.id}" , false , "blocked: no" ] `)); };
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    expect((await publishToRelays(e, [R[0]!], { WS, signal: stop.signal })).rejected).toEqual([R[0]!]);
   });
 
   it('cancelled after it was sent but before any OK: sent, not ok', async () => {
