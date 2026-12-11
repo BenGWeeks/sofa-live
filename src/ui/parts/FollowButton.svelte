@@ -16,7 +16,7 @@
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
-  import { PairingCancelled, PairingOverBudget, SignatureRefused } from '../../lib/nostr/account.ts';
+  import { PairingCancelled, PairingOverBudget, PhoneSilent, SignatureRefused } from '../../lib/nostr/account.ts';
 
   let { stream }: { stream: LiveStream } = $props();
   const name = $derived(displayName(stream.host, app.profiles.get(stream.host)));
@@ -34,6 +34,7 @@
     if (e instanceof PairingChanged || e instanceof FollowCancelled) app.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused || e instanceof NotAllowed || e instanceof SignatureRefused) app.toast(e.message, 'error');
     else if (e instanceof PairingOverBudget) app.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
+    else if (e instanceof PhoneSilent) app.toast(e.message, 'error'); // says to pair again (and the account menu offers it)
     else if (e instanceof PairingCancelled) app.toast(`${e.message}, so nothing was changed`, 'error');
     else app.toast('Something went wrong, so nothing was changed. Try again', 'error');
   }

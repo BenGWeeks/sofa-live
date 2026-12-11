@@ -19,7 +19,8 @@ import type { LiveStream, Row } from '../live/streams.ts';
  * else), it is closed, and it acts for nobody else.
  */
 export type Dialog =
-  | { kind: 'pair' }
+  /** Sign in (or Add account); `again`: Pair again, for that paired account whose phone stopped answering. */
+  | { kind: 'pair'; again?: string }
   | { kind: 'account' }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; pairing?: string | null }
   | { kind: 'keyboard'; title: string; value?: string; submitLabel?: string; hint?: string; onSubmit: (value: string) => void; pairing?: string | null }

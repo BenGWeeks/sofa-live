@@ -186,7 +186,7 @@ describe('review of d5ab9af (UI)', () => {
     click($('account'));
     await vi.waitFor(() => expect($('account-sign-out')).toBeTruthy());
     click($('account-sign-out'));
-    await vi.waitFor(() => expect(dialogText()).toContain('Sign out?'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of'));
     const other = { pubkey: fan.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null };
     store.set(ACCOUNT_KEY, JSON.stringify(other));
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
@@ -362,7 +362,7 @@ describe('zaps (unlocked build)', () => {
     await start(5);
     click($('account'));
     await vi.waitFor(() => expect($('account-sign-out')).toBeTruthy());
-    const text = document.querySelector('[aria-label="Your account"]')!.textContent!;
+    const text = document.querySelector('[aria-label="Your accounts"]')!.textContent!;
     expect(text).not.toContain('never posts');
     expect(text).toContain('your phone approves each one');
   });

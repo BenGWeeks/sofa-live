@@ -82,7 +82,9 @@ the app's connection in your signer app), then tell us.
   permission asked), and the TV keeps that, with the session to your phone (a throwaway client key that
   only identifies the TV to your phone, and your signer's public key and relays), in this app's browser
   storage. Your private key never leaves the phone. That throwaway client key is the TV's own, made for
-  the pairing: it only encrypts the messages to your phone and is forgotten on sign-out. The pairing
+  the pairing: it only encrypts the messages to your phone and is forgotten on sign-out. Up to 4
+  accounts can be paired, each kept the same way; switching between them needs no phone, and
+  signing out of one forgets only its pairing. The pairing
   relay pool is closed as a whole when pairing ends, and each signing request uses a pool of its own.
 - **Only Follow signs, and only when you ask:** chat posting and zaps are built but locked off in this
   version (the build is scanned for them), and reactions are not built. The chat is read-only. Follow and
@@ -90,7 +92,8 @@ the app's connection in your signer app), then tell us.
   and is refused rather than made to a list that couldn't be read in full. Every change is made to K,
   the newest follow list this TV knows for you (kept in full, never expired: every checked list it has
   been sent counts the moment it arrives, and every list it has sent), never to an older one. One change
-  at a time (a Web Lock across windows, also taken by sign-out), worked out from K under that lock, never
+  at a time (a Web Lock across windows, also taken by sign-out and by switching accounts; K is
+  kept per person, and a change is never sent once another account is active), worked out from K under that lock, never
   from what the question showed. The signed list is stored (and read back) before it is sent, and right
   before signing and before each send it must still be K with exactly that one change, and your relay
   list unchanged; else nothing more is sent. Storage that can't be read refuses the change. K, and the

@@ -1,7 +1,8 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
-  import { app, SAVE_FAILED, sayHowApprovalWent, sayHowSignOutWent } from '../../lib/app.svelte.ts';
+  import { app, SAVE_FAILED, sayHowApprovalWent } from '../../lib/app.svelte.ts';
+  import { askSignOut } from '../accounts.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
   const POSTS = CHAT_POSTING || ZAPS;
@@ -10,13 +11,7 @@
   const name = $derived(pubkey ? displayName(pubkey, app.profiles.get(pubkey)) : '');
 
   function signOut() {
-    const pairing = app.pairing;
-    app.router.openDialog({
-      kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
-      body: 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.',
-      onConfirm: () => sayHowSignOutWent(app.signOut(pairing)),
-      pairing,
-    });
+    if (app.account) askSignOut(app.account);
   }
 
   function toggleAdult() {
@@ -67,6 +62,7 @@
       </div>
       <div class="row">
         {#if POSTS && pubkey && app.account?.session && !app.approved}<button class="btn" data-focusable data-key="allow-posting" onclick={allowPosting}>Allow posting</button>{/if}
+        {#if pubkey || app.accounts.length}<button class="btn" data-focusable data-key="accounts" onclick={() => app.router.openDialog({ kind: 'account' })}>Accounts</button>{/if}
         {#if pubkey}<button class="btn danger" data-focusable data-autofocus data-key="sign-out" onclick={signOut}>Sign out</button>
         {:else}<button class="btn" data-focusable data-autofocus data-key="sign-in" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in</button>{/if}
       </div>

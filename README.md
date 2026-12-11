@@ -62,6 +62,34 @@ only. Nothing is posted, zapped or reacted to from the TV.
   app (Amber, for example). The TV gets your public key, to read your follow list, and keeps the
   session with your phone (as Sofa Podcasts does), so a build with posting unlocked can ask your
   phone to sign. It never holds a private key.
+- **Accounts (up to 4, as in Sofa Podcasts and Sofa Market):** the account button opens a menu of
+  every account paired on this TV, with its picture and name, the active one tagged **Signed
+  in**. Choose another to switch to it at once (no phone needed). **Add account** pairs another
+  and makes it active; with 4 paired it says so (sign out of one first: none is dropped to make
+  room). **Sign out** on a row (asked first) forgets only that account's pairing and approval; if
+  it was the active one, the account you used before it is signed in (none left: signed out). A
+  switch is a sign-out and a sign-in without forgetting anyone: the old account's follow change,
+  any signing waiting on its phone and any dialog acting for it all stop, and the new one's
+  follow list is read. Other windows follow the stored active account. A Sign out question, and
+  Add account or Pair again, are bound to the account that was active when they opened (and
+  Pair again and Sign out to the account they act on), and record how many times the accounts
+  have changed on this TV. If the count has moved by the time you confirm or the phone's answer
+  is saved (checked under the lock), whatever happened meanwhile, even a switch undone since,
+  nothing is done and it says "Signed-in account changed". (A "Phone not answering" mark isn't
+  counted: it changes no pairing.) A request refused like this stops nothing: a Follow under way
+  goes on. One window's requests are taken one at a time (a sign-out waiting for a Follow to
+  finish, then another asked meanwhile), each checked only once the one before is done. Add account and Pair again also close (and their code is cancelled) at the first
+  change they see; Try again counts from then. A sign-out or switch that has to wait
+  its turn (a follow change finishing, or another of yours) says "Signing out…" or "Switching…"
+  meanwhile, and the last account you chose is the one signed in. Settings → **Accounts** opens the same
+  menu.
+- **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
+  you removed Sofa from your signer), it says "Your phone didn't answer. If you removed Sofa
+  from your signer, pair again.", and the menu marks the account **Phone not answering**, with
+  **Pair again**. Pairing again as the same person replaces the session and keeps the account's
+  data; a different person is added as a new account (with 4 paired, refused: the used code
+  goes, and Try again shows a fresh one for the same account). The next signature the phone
+  answers clears the mark.
 - **Follow / Unfollow:** signed in, the player's **Follow** button (**Unfollow** if you follow
   them) changes your Nostr follow list for the stream's host. Only for a proven host (the one who
   signed the announcement, or a named host with NIP-53's proof, as zaps), and never yourself. See
@@ -213,15 +241,17 @@ until a relay is seen to hold the first. At most 8 of this TV's changes can wait
 a row, each of which can be gone back from; a ninth is refused ("Your last few changes haven't
 been confirmed by any relay yet") until a relay confirms one.
 
-Sign-out, and signing in as someone else, take the same lock first: in any window, a change
-under way is told to stop, and the sign-out waits until it has (or has finished sending); a
+Sign-out, switching accounts, and signing in as someone else, take the same lock first (the
+lock of whoever is active then): in any window, a change under way is told to stop, and the sign-out waits until it has (or has finished sending); a
 sign-in that finds someone else signed in by its turn lets that lock go and waits for theirs
 (never holding one lock while waiting for another). A sign-out at any point stops the change:
 nothing more is sent, and nothing is said about it for the old account, except that a change
 already sent may not have been saved. Leaving the player after you confirm doesn't stop it: the
 change you confirmed is finished, and how it went is always said. The From people you follow
-row shows K. K stays on this TV after sign-out (it is your public list; signing in again
-starts from it).
+row shows K. K is kept per person (each account's own, never another's), and stays on this TV
+after sign-out (it is your public list; signing in again starts from it). A change worked out
+for one account is never sent once another is active: each send checks the stored active
+account, and a switch stops the change first.
 
 Three limits, accepted as they are:
 
@@ -242,8 +272,8 @@ Three limits, accepted as they are:
 
 Chat posting and zaps (in a build that has them) need you signed in, and **Allow posting** said
 once on the TV (Settings, or the first time): posts on Nostr are public and permanent. Follow
-needs no Allow posting (its own question is the consent, step 3 above). That approval belongs to the pairing: a new
-pairing asks again, and **Sign out** forgets the session, the approval and your key. A dialog
+needs no Allow posting (its own question is the consent, step 3 above). That approval belongs to the pairing (switching away and back keeps it): a new
+pairing, Pair again too, asks again, and **Sign out** forgets the session, the approval and your key. A dialog
 acting for your account (Allow posting, Sign out, a post, a zap) is bound to that pairing and
 closes if it changes while it is open. What this TV has stored is the truth, across windows and
 after a suspend: approving, signing and signing out read it first (signing reads it again after
@@ -424,13 +454,19 @@ Everything from a relay or a stream host is untrusted.
     another site cannot add without a CORS preflight that is never answered. GET only (and the
     zap invoice, POST, JSON, at most 32 KB, when unlocked).
 - **No secrets:** none in the repo, and none needed. Signing in keeps, in this app's browser
-  storage: your public key, a throwaway client key made for that pairing (it only identifies the
-  TV to your phone), your signer's public key and relays, whether posting is allowed, whether
-  this TV has told you follow lists are public, and two Follow records per person: K, the newest
+  storage, for each paired account (at most 4): your public key, a throwaway client key made for
+  that pairing (it only identifies the TV to your phone), your signer's public key and relays,
+  whether posting is allowed, when it was last the active one, and whether its phone stopped
+  answering. The active account is `sofa-live:account` (as it always was: an account signed in
+  before there were several is account 1, unchanged); all of them are `sofa-live:accounts`;
+  `sofa-live:accounts-rev` counts the changes to them (a number, raised before each; not for
+  the Phone not answering mark).
+  Also whether this TV has told you follow lists are public, and two Follow records per person: K, the newest
   follow list it knows for you, in full (`sofa-live:follow-known:<key>`, with, while a change of
   this TV's is unconfirmed, the list it was made from and what K was before it), and the newest
-  relay list (`sofa-live:relays-known:<key>`). Both stay after you sign out (they are public
-  data, and keep a later sign-in from building on an older list). The locks on changing your list
+  relay list (`sofa-live:relays-known:<key>`). Both stay after you sign out of that account
+  (signing out forgets the pairing, never the known follow list, K): they are public data, and
+  keep a later sign-in from building on an older list. The locks on changing your list
   and on K are Web Locks, not stored. The
   pairing's one-time secret is dropped. Never a private key of yours.
 - **Posting is off in this version:** chat posting and zaps are locked off (see Posting and
@@ -519,8 +555,11 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 - **Two windows writing at the same moment.** What this TV has stored is the truth, but browser
   storage has no transactions. If a second window of the app signs out in the instant between
   this window's last read and its write of an approval, or signs in between this window's
-  pairing check and its sign-out, the later write wins. The TV runs one window, so this is
-  accepted.
+  pairing check and its sign-out, the later write wins. Likewise the list of accounts: two
+  windows changing it in the same instant (signing out of an account that isn't active, or
+  marking a phone not answering) keep the later write. Signing in, switching and signing out of
+  the active account are taken in turn (the active account's lock). The TV runs one window, so
+  this is accepted.
 - **A stream the relays stop sending** stays on Home until it ages out (2 hours, or 24 for a
   long-running one), unless a newer announcement ends it.
 
@@ -547,7 +586,8 @@ sit on a 16-unit grid, so it stays clear at 32 pixels.
 | `src/lib/live/streams.ts` | NIP-53 parsing, dedupe, freshness, URL and tag rules, Home's rows |
 | `src/lib/live/chat.ts`, `profiles.ts`, `follows.ts` | Live chat (kind 1311), profiles (kind 0), follow lists (kind 3) |
 | `src/lib/nostr/reader.ts` | Reading relays within budgets (one-shot and live) |
-| `src/lib/nostr/account.ts` | Sign-in (NIP-46 `nostrconnect://`), the kept session, signing on the phone, sending, all over bounded pools |
+| `src/lib/nostr/account.ts` | Sign-in (NIP-46 `nostrconnect://`), the kept sessions (the active account and the list of up to 4), signing on the phone, sending, all over bounded pools |
+| `src/ui/accounts.ts`, `src/ui/dialogs/AccountMenu.svelte` | The account menu: switch, Add account, Pair again, Sign out of one |
 | `src/lib/zaps.ts` | Zap requests and receipts (NIP-57) |
 | `src/lib/settings.ts` | The TV's own settings (Hide adult streams) |
 | `src/lib/player/live-player.svelte.ts` | hls.js, the https-only loader, plain error messages |

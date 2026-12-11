@@ -21,7 +21,7 @@ import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
   SIGN_MAX_BYTES, StorageBroken, unconfirmed, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
-import { ACCOUNT_KEY, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, bumpAccountsRev, loadAccounts, pairingId, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
 import { MAX_MESSAGE_CHARS, signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
 import { FakeBus, FakeLocks } from './fake-locks.ts';
@@ -1838,6 +1838,240 @@ describe('across windows', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: knownKey(3, me.pk) }));
     await vi.waitFor(() => expect(t.app.follows?.has(host.pk)).toBe(true));
     stop();
+  });
+});
+
+describe('accounts: Follow across a switch', () => {
+  const B_SESSION = { ...SESSION, clientSecret: 'd'.repeat(64) };
+  /** The phone signs as whoever is active in `store` (each person's own phone), unless held. */
+  const phoneFor = (store: Map<string, string>, held?: { wait: Promise<void> | null }) => async (tpl: EventTemplate) => {
+    if (held?.wait) await held.wait;
+    const pk = (JSON.parse(store.get(ACCOUNT_KEY)!) as Account).pubkey;
+    return finalizeEvent(structuredClone(tpl), pk === B.pk ? B.sk : me.sk);
+  };
+
+  it('each account’s change is built on its own K: B’s never carries A’s list, and A’s K is untouched by B’s', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100), list([['p', C.pk]], NOW - 100, '', B)]);
+    t.relays.startup = [list([['p', C.pk]], NOW - 100, '', B)]; // what B's sign-in reads
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    const mine = t.known()!.list;
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([C.pk])));
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    expect(t.asked.at(-1)!.tags).toEqual([['p', C.pk], ['p', host.pk]]);
+    expect(t.sent.at(-1)!.event.pubkey).toBe(B.pk);
+    expect(loadKnown(memory(store), 3, B.pk, signedEvent)!.list.id).toBe(t.sent.at(-1)!.event.id);
+    expect(t.known()!.list.id).toBe(mine.id); // A's K as it was
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([A.pk, host.pk])));
+  });
+
+  it('a switch while the phone is asked stops the change: nothing is sent, and the switch waits for it to stop', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: new Promise<void>((r) => { answer = r; }) as Promise<void> | null };
+    const t = tv({ store, phone: phoneFor(store, held) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const pending = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const switching = t.app.switchTo(B.pk);
+    await new Promise((r) => setTimeout(r, 10));
+    expect((JSON.parse(store.get(ACCOUNT_KEY)!) as Account).pubkey).toBe(me.pk); // waiting its turn
+    answer();
+    await expect(pending).rejects.toBeInstanceOf(FollowCancelled);
+    expect(await switching).toBe('switched');
+    expect(t.sent).toEqual([]);
+    expect(t.known()!.list.tags).toEqual([['p', A.pk]]);
+  });
+
+  it('signing out of an account that isn’t active waits for the active one’s change, and doesn’t stop it', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: new Promise<void>((r) => { answer = r; }) as Promise<void> | null };
+    const t = tv({ store, phone: phoneFor(store, held) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const pending = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const ofB = t.app.accounts.find((x) => x.pubkey === B.pk)!;
+    const out = t.app.forgetAccount(pairingId(ofB), t.app.pairing, t.app.accountsRev());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.app.accounts.some((x) => x.pubkey === B.pk)).toBe(true); // waiting its turn
+    answer();
+    expect(await pending).toBe('followed');
+    expect(await out).toBe('signed-out');
+    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
+  });
+
+  it('GPT (d): Sign out asked during a Follow retry, the retry’s signature clears “Phone not answering”: the question still stands, and a confirm made stale by something else stops nothing', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => {
+      if (held.wait) await held.wait;
+      return finalizeEvent(structuredClone(tpl), me.sk);
+    } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    // The phone didn't answer last time.
+    const list = loadAccounts(memory(store)).map((x) => (x.pubkey === me.pk ? { ...x, silent: true } : x));
+    store.set(ACCOUNTS_KEY, JSON.stringify(list));
+    t.app.reconcileAccount();
+    held.wait = new Promise((r) => { answer = r; });
+    const retry = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const opening = t.app.pairing!, rev = t.app.accountsRev(); // "Sign out of me?" opens now
+    answer();
+    await vi.waitFor(() => expect(t.app.accounts.find((x) => x.pubkey === me.pk)!.silent).toBe(false)); // cleared by the retry's signature
+    expect(t.app.accountsRev()).toBe(rev); // not a change of accounts
+    // Something that is a change happens elsewhere (B signed out of), so the question is stale: refused, and the Follow goes on.
+    bumpAccountsRev(memory(store));
+    expect(await t.app.forgetAccount(opening, opening, rev)).toBe('changed');
+    expect(await retry).toBe('followed');
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('GPT (e): one window, Follow at the phone; Sign out of B (waits its turn), then Sign out of A asked and confirmed meanwhile: the Follow publishes, B goes, and A’s question is refused without stopping anything', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => { if (held.wait) await held.wait; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const mine = t.app.pairing!, ofB = pairingId(t.app.accounts.find((x) => x.pubkey === B.pk)!);
+    held.wait = new Promise((r) => { answer = r; });
+    const following = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const outB = t.app.forgetAccount(ofB, mine, t.app.accountsRev()); // waits for the Follow
+    await new Promise((r) => setTimeout(r, 5));
+    const outA = t.app.forgetAccount(mine, mine, t.app.accountsRev()); // asked and confirmed while B's waits
+    await new Promise((r) => setTimeout(r, 5));
+    answer();
+    expect(await following).toBe('followed');
+    expect(t.sent).toHaveLength(1);
+    expect(await outB).toBe('signed-out');
+    expect(await outA).toBe('changed'); // B's removal came first: asked before it, so asked again
+    expect(t.app.account?.pubkey).toBe(me.pk);
+    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
+  });
+
+  it('two requests of this window in turn: a second still valid once the first is done goes ahead', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: async (tpl) => finalizeEvent(structuredClone(tpl), me.sk) });
+    await t.app.start();
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const [one, two] = await Promise.all([t.app.switchTo(B.pk), t.app.switchTo(me.pk)]);
+    expect([one, two]).toEqual(['switched', 'switched']);
+    expect(t.app.account?.pubkey).toBe(me.pk);
+  });
+
+  it('a refused or stale request of each kind stops nothing: the Follow at the phone goes on and is sent', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => { if (held.wait) await held.wait; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const mine = t.app.pairing!, ofB = pairingId(t.app.accounts.find((x) => x.pubkey === B.pk)!);
+    const stale = t.app.accountsRev() - 1;
+    const refused: [string, () => Promise<unknown>, unknown][] = [
+      ['sign-in, stale count', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: mine, rev: stale }), 'changed'],
+      ['sign-in, another active pairing', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: ofB, rev: t.app.accountsRev() }), 'changed'],
+      ['sign-in, no longer wanted', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, () => false), false],
+      ['sign-out, another pairing', () => t.app.signOut(ofB), 'changed'],
+      ['sign-out, stale count', () => t.app.signOut(mine, stale), 'changed'],
+      ['forget the active one, stale count', () => t.app.forgetAccount(mine, mine, stale), 'changed'],
+      ['forget another, stale count', () => t.app.forgetAccount(ofB, mine, stale), 'changed'],
+      ['switch to someone not paired', () => t.app.switchTo(C.pk), 'gone'],
+    ];
+    for (const [what, request, result] of refused) {
+      held.wait = new Promise((r) => { answer = r; });
+      const asked = t.asked.length, sent = t.sent.length;
+      const pending = change(t, host.pk, t.app.follows?.has(host.pk) ? 'unfollow' : 'follow');
+      await vi.waitFor(() => expect(t.asked, what).toHaveLength(asked + 1));
+      expect(await request(), what).toBe(result);
+      answer();
+      expect(await pending, what).toMatch(/^(followed|unfollowed)$/);
+      expect(t.sent, what).toHaveLength(sent + 1);
+    }
+    expect(t.app.account?.pubkey).toBe(me.pk);
+  });
+
+  it('a change worked out for A, committed once B is active: refused, nothing signed or sent; back as A, never on B’s list', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100), list([['p', C.pk]], NOW - 100, '', B)]);
+    t.relays.startup = [list([['p', C.pk]], NOW - 100, '', B)]; // what B's sign-in reads
+    const plan = await t.app.prepareFollow(host.pk, 'follow', t.app.pairing);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([C.pk])));
+    await expect(t.app.commitFollow(plan)).rejects.toBeInstanceOf(FollowCancelled);
+    expect(await t.app.switchTo(me.pk)).toBe('switched'); // A again: the plan was for A's earlier turn, but A's pairing is the same
+    // Still A's change, read again under A's lock and built on A's own K: never on B's list.
+    expect(await t.app.commitFollow(plan)).toBe('followed');
+    expect(t.sent.map((x) => x.event.tags)).toEqual([[['p', A.pk], ['p', host.pk]]]);
+    expect(t.sent.every((x) => x.event.pubkey === me.pk)).toBe(true);
+    expect(loadKnown(memory(store), 3, B.pk, signedEvent)!.list.tags).toEqual([['p', C.pk]]);
+  });
+
+  it('a switch while the lists are being read stops the read: no question is asked', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    let let_go!: () => void;
+    t.relays.hold = new Promise((r) => { let_go = r; });
+    const reading = t.app.prepareFollow(host.pk, 'follow', t.app.pairing);
+    await vi.waitFor(() => expect(t.relays.signals.length).toBeGreaterThan(0));
+    expect(await t.app.switchTo(B.pk)).toBe('switched');
+    expect(t.relays.signals.every((x) => x!.aborted)).toBe(true);
+    let_go();
+    await expect(reading).rejects.toBeInstanceOf(FollowCancelled);
+    expect(t.asked).toEqual([]);
+  });
+
+  it('a switch in another window while this one sends: each send checks the active account, and the sending stops', async () => {
+    const store = new Map<string, string>(), locks = new FakeLocks(), net = new Relays(), bus = new FakeBus();
+    const one = tv({ store, locks, net, bus, phone: phoneFor(store) });
+    const two = tv({ store, locks, net, bus, phone: phoneFor(store) });
+    await one.app.start();
+    await two.app.start();
+    net.all([follows([A], NOW - 100)]);
+    expect(await two.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await two.app.switchTo(me.pk)).toBe('switched');
+    one.app.reconcileAccount();
+    let release!: () => void;
+    one.publish = (_e, to, options) => new Promise((resolve) => {
+      release = () => resolve({ ok: [to[0]!], failed: [], sent: to });
+      options?.signal?.addEventListener('abort', () => resolve({ ok: [], failed: to, sent: [] }), { once: true });
+    });
+    const pending = change(one, host.pk, 'follow');
+    await vi.waitFor(() => expect(one.sent).toHaveLength(1));
+    expect(one.sent[0]!.mayPublish!()).toBe(true);
+    const switching = two.app.switchTo(B.pk);
+    await expect(pending).rejects.toBeInstanceOf(FollowCancelled); // told to stop over the bus
+    expect(await switching).toBe('switched');
+    expect(one.sent[0]!.mayPublish!()).toBe(false);
+    release();
+    expect(one.sent).toHaveLength(1);
   });
 });
 

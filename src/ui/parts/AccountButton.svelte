@@ -2,7 +2,8 @@
   /**
    * The header's account control, top right (as in Sofa Podcasts). Signed out: "Sign in", which
    * pairs the phone's signer to read the person's public key (and so their follows). Signed in:
-   * their picture and name, which opens the account menu. One button either way.
+   * their picture and name, which opens the account menu (as it does, signed out, while other
+   * accounts are still paired on this TV). One button either way.
    */
   import { app } from '../../lib/app.svelte.ts';
   import { displayName } from '../../lib/live/profiles.ts';
@@ -13,7 +14,7 @@
   const name = $derived(pubkey ? displayName(pubkey, profile) : '');
 </script>
 
-<button class="tab account" class:signed-in={!!pubkey} data-focusable data-key="account" aria-haspopup={pubkey ? 'menu' : 'dialog'} onclick={() => app.router.openDialog({ kind: pubkey ? 'account' : 'pair' })}>
+<button class="tab account" class:signed-in={!!pubkey} data-focusable data-key="account" aria-haspopup={pubkey ? 'menu' : 'dialog'} onclick={() => app.router.openDialog({ kind: pubkey || app.accounts.length ? 'account' : 'pair' })}>
   {#if pubkey}
     <Avatar picture={profile?.picture ?? ''} {name} size="3.4rem" />
     <span class="name"><bdi>{name}</bdi></span>

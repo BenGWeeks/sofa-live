@@ -62,13 +62,24 @@ function readSession(raw: unknown): SavedSession | null {
   return relays.length ? { clientSecret: v.clientSecret, bunker: { pubkey: b.pubkey, relays } } : null;
 }
 
+/** An account record as stored (the active one, or one in the list); null if it isn't one. */
+function readAccount(raw: unknown): Account | null {
+  const v = raw as Partial<Account> | null;
+  if (!v || typeof v !== 'object' || typeof v.pubkey !== 'string' || !HEX64.test(v.pubkey)) return null;
+  const session = readSession(v.session);
+  const approvedAt = session && Number.isSafeInteger(v.approvedAt) && (v.approvedAt as number) > 0 ? v.approvedAt as number : null;
+  return { pubkey: v.pubkey, pairedAt: Number(v.pairedAt) || 0, session, approvedAt };
+}
+
+/** What is written for an account: these fields and nothing else. */
+function stored({ pubkey, pairedAt, session, approvedAt }: Account): Account {
+  return { pubkey, pairedAt, session: session && { clientSecret: session.clientSecret, bunker: { pubkey: session.bunker.pubkey, relays: [...session.bunker.relays] } }, approvedAt };
+}
+
+/** The active account: who is signed in now, in every window. */
 export function loadAccount(storage: Pick<Storage, 'getItem'>): Account | null {
   try {
-    const raw = JSON.parse(storage.getItem(ACCOUNT_KEY) ?? 'null') as Partial<Account> | null;
-    if (!raw || typeof raw.pubkey !== 'string' || !HEX64.test(raw.pubkey)) return null;
-    const session = readSession(raw.session);
-    const approvedAt = session && Number.isSafeInteger(raw.approvedAt) && (raw.approvedAt as number) > 0 ? raw.approvedAt as number : null;
-    return { pubkey: raw.pubkey, pairedAt: Number(raw.pairedAt) || 0, session, approvedAt };
+    return readAccount(JSON.parse(storage.getItem(ACCOUNT_KEY) ?? 'null'));
   } catch {
     return null;
   }
@@ -80,10 +91,83 @@ export function loadAccount(storage: Pick<Storage, 'getItem'>): Account | null {
  */
 export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): boolean {
   try {
-    if (account) {
-      const { pubkey, pairedAt, session, approvedAt } = account;
-      storage.setItem(ACCOUNT_KEY, JSON.stringify({ pubkey, pairedAt, session: session && { clientSecret: session.clientSecret, bunker: { pubkey: session.bunker.pubkey, relays: [...session.bunker.relays] } }, approvedAt }));
-    } else storage.removeItem(ACCOUNT_KEY);
+    if (account) storage.setItem(ACCOUNT_KEY, JSON.stringify(stored(account)));
+    else storage.removeItem(ACCOUNT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Every account paired on this TV (at most MAX_ACCOUNTS are added), in the order they were
+ * added. Each is a whole pairing, kept as the active one is; one is active (ACCOUNT_KEY), or none.
+ */
+export const ACCOUNTS_KEY = 'sofa-live:accounts';
+export const MAX_ACCOUNTS = 4;
+
+/** A paired account, with when it was last made active and whether its phone stopped answering. */
+export interface PairedAccount extends Account {
+  /** Larger: made active more recently (signing out of the active one goes to the largest left). */
+  usedAt: number;
+  /** A signature asked of this pairing's phone went unanswered (cleared by the next one it signs). */
+  silent: boolean;
+}
+
+/**
+ * The paired accounts. The active one is always among them, as ACCOUNT_KEY holds it (an
+ * account kept before there was a list, or one whose list entry is older, is taken from there:
+ * nothing else changes). Throws if storage can't be read (so nothing is written over the list).
+ */
+export function loadAccounts(storage: Pick<Storage, 'getItem'>): PairedAccount[] {
+  const text = storage.getItem(ACCOUNTS_KEY), activeText = storage.getItem(ACCOUNT_KEY);
+  let raw: unknown = [], active: Account | null = null;
+  try { raw = JSON.parse(text ?? '[]'); } catch { /* unreadable: none */ }
+  try { active = readAccount(JSON.parse(activeText ?? 'null')); } catch { /* unreadable: none */ }
+  const list: PairedAccount[] = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    const a = readAccount(r);
+    if (!a || list.some((x) => x.pubkey === a.pubkey)) continue;
+    const { usedAt, silent } = r as Partial<PairedAccount>;
+    list.push({ ...a, usedAt: Number.isSafeInteger(usedAt) && (usedAt as number) > 0 ? usedAt as number : 0, silent: silent === true });
+  }
+  if (active) {
+    const i = list.findIndex((x) => x.pubkey === active.pubkey);
+    const was = list[i];
+    if (!was) list.unshift({ ...active, usedAt: 0, silent: false });
+    else list[i] = { ...active, usedAt: was.usedAt, silent: was.silent && samePairing(was, active) };
+  }
+  return list;
+}
+
+/**
+ * How many times the accounts have changed on this TV: raised before every change of the list or
+ * the active account, in any window. A question asked for an account (Sign out, Add account, Pair
+ * again) records it when it opens, and is refused if it has moved by the time it is acted on
+ * (checked under the lock): even a change undone since (A, then B, then A again) counts.
+ */
+export const ACCOUNTS_REV_KEY = 'sofa-live:accounts-rev';
+
+/** The count as stored (0: none yet). NaN if storage can't be read: then nothing matches it. */
+export function loadAccountsRev(storage: Pick<Storage, 'getItem'>): number {
+  let text: string | null;
+  try { text = storage.getItem(ACCOUNTS_REV_KEY); } catch { return NaN; }
+  const n = Number(text ?? 0);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+/** Raise the count. False if storage refused (or couldn't be read): then nothing else is written. */
+export function bumpAccountsRev(storage: Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  const n = loadAccountsRev(storage);
+  if (Number.isNaN(n)) return false;
+  try { storage.setItem(ACCOUNTS_REV_KEY, String(n + 1)); return true; } catch { return false; }
+}
+
+/** Save the list (none: removed). False if storage refused. */
+export function saveAccounts(storage: Pick<Storage, 'setItem' | 'removeItem'>, list: PairedAccount[]): boolean {
+  try {
+    if (list.length) storage.setItem(ACCOUNTS_KEY, JSON.stringify(list.map((a) => ({ ...stored(a), usedAt: a.usedAt, silent: a.silent }))));
+    else storage.removeItem(ACCOUNTS_KEY);
     return true;
   } catch {
     return false;
@@ -114,6 +198,12 @@ export function samePairing(a: Account | null, b: Account | null): boolean {
 
 /** Given up before it was done: the phone may still answer, but nobody is listening. */
 export class PairingCancelled extends Error {}
+/** What is said when the phone doesn't answer a signature in time (Amber may have dropped this TV). */
+export const PHONE_SILENT = 'Your phone didn’t answer. If you removed Sofa from your signer, pair again.';
+/** The phone didn't answer in time: the account is marked "Phone not answering" (see LiveApp). */
+export class PhoneSilent extends PairingCancelled {
+  constructor() { super(PHONE_SILENT); }
+}
 /** The relays sent more than pairing ever needs: it is stopped. */
 export class PairingOverBudget extends Error {}
 
@@ -352,9 +442,9 @@ export const signOnPhone: PhoneSigner = async (account, template, { relays, sign
   const abort = new AbortController();
   const stop = () => abort.abort(signal?.reason instanceof Error ? signal.reason : new PairingCancelled('Cancelled'));
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
-  const timer = setTimeout(() => abort.abort(new PairingCancelled('No answer from your phone')), timeoutMs);
+  const timer = setTimeout(() => abort.abort(new PhoneSilent()), timeoutMs);
   const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS, { maxMessageChars: PHONE_MESSAGE_CHARS });
-  const signer = BunkerSigner.fromBunker(hexToBytes(session.clientSecret), { pubkey: session.bunker.pubkey, relays: use, secret: null }, { pool, timeout: timeoutMs });
+  const signer = BunkerSigner.fromBunker(hexToBytes(session.clientSecret), { pubkey: session.bunker.pubkey, relays: use, secret: null }, { pool, timeout: timeoutMs + 5_000 }); // the timer above says it first
   try {
     const event = await untilAborted(signer.signEvent(template), abort.signal);
     if (!signedAsAsked(event, template, account.pubkey)) throw new SignatureRefused('Your phone signed something other than what was shown, so it wasn’t used');
