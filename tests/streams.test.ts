@@ -402,3 +402,15 @@ describe('review of a391ff7: the cap and age-out', () => {
     expect(isFresh(T, T - 12 * 3600, T + 12 * 3600)).toBe(true);
   });
 });
+
+describe('thumb (zap.stream’s snapshot), a fallback for image', () => {
+  it('is read like image: public https only', () => {
+    const thumb = 'https://api-uk.zap.stream/abc/thumb.webp?n=1';
+    const s = parseLiveEvent(liveEvent(alice, { image: 'https://blossom.nogood.studio/6d5b', extra: [['thumb', thumb]] }), NOW)!;
+    expect(s.image).toBe('https://blossom.nogood.studio/6d5b');
+    expect(s.thumb).toBe(thumb);
+    expect(parseLiveEvent(liveEvent(alice, { extra: [['thumb', 'http://api-uk.zap.stream/t.webp']] }), NOW)!.thumb).toBe('');
+    expect(parseLiveEvent(liveEvent(alice, { extra: [['thumb', 'https://192.168.1.2/t.webp']] }), NOW)!.thumb).toBe('');
+    expect(parseLiveEvent(liveEvent(alice), NOW)!.thumb).toBe('');
+  });
+});
