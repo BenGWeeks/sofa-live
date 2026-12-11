@@ -376,7 +376,7 @@ describe('storage that won’t take it', () => {
     expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
   });
 
-  it('a “Phone not answering” mark counts as a change: a Sign out question open meanwhile asks again', async () => {
+  it('a “Phone not answering” mark (set or cleared) isn’t a change of accounts: a Sign out question open meanwhile still goes', async () => {
     const store = shared();
     const tv = windowOf(store);
     await tv.app.start();
@@ -386,9 +386,10 @@ describe('storage that won’t take it', () => {
     const opening = tv.app.pairing, rev = tv.app.accountsRev();
     tv.phone.mode = 'silent';
     await expect(tv.app.sign(chat(), tv.app.pairing)).rejects.toBeInstanceOf(PhoneSilent);
-    expect(tv.app.accountsRev()).toBe(rev + 1);
-    expect(await tv.app.forgetAccount(pairingOfB, opening, rev)).toBe('changed');
-    expect(await tv.app.forgetAccount(pairingOfB, opening, tv.app.accountsRev())).toBe('signed-out');
+    tv.phone.mode = 'answer';
+    await tv.app.sign(chat(), tv.app.pairing); // clears it
+    expect(tv.app.accountsRev()).toBe(rev);
+    expect(await tv.app.forgetAccount(pairingOfB, opening, rev)).toBe('signed-out');
   });
 
   it('the change count storage refuses: not saved, and nothing else is written', async () => {

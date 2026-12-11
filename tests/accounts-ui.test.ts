@@ -49,7 +49,13 @@ let app: LiveApp;
 let locks: FakeLocks;
 let store: Map<string, string>;
 let component: Record<string, unknown> | null = null;
-const storage = () => ({ getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
+/** Writes to this key fail (storage full). */
+let refuseKey: string | null = null;
+const storage = () => ({
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => { if (k === refuseKey) throw new Error('QuotaExceededError'); store.set(k, v); },
+  removeItem: (k: string) => void store.delete(k),
+});
 
 /** The TV, with these accounts paired (the first active). */
 async function start(accounts: PairedAccount[]) {
@@ -85,7 +91,7 @@ afterEach(() => {
   component = null;
   app?.stop();
   document.body.innerHTML = '';
-  scannedBy = erin.pk; holdScan = false; deliver = null; codes = 0; cancels = 0;
+  scannedBy = erin.pk; holdScan = false; deliver = null; codes = 0; cancels = 0; refuseKey = null;
 });
 
 const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
@@ -357,6 +363,18 @@ describe('the account menu', () => {
     await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
     expect(app.account?.pubkey).toBe(alice.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
+  });
+
+  it('a save storage refused (after the change count moved): Try again is still for the same accounts, and works', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    refuseKey = ACCOUNTS_KEY;
+    click($('account-add'));
+    await vi.waitFor(() => expect($('pair-failed')?.textContent).toContain('couldn’t save'));
+    refuseKey = null;
+    click($('pair-try-again'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed in as Erin'));
+    expect(toasts()).not.toContain('Signed-in account changed');
   });
 
   it('our own save, waiting for the lock with nothing changed meanwhile, is kept and says so', async () => {

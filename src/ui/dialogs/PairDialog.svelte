@@ -24,7 +24,7 @@
   // this would be a fifth account.
   let failed = $state<'no-answer' | 'not-saved' | 'full' | null>(null);
   // What this dialog was opened for, fixed then: the active pairing and (Pair again) the one it replaces.
-  const bound = untrack(() => {
+  let bound = untrack(() => {
     const target = again ? app.accounts.find((a) => a.pubkey === again) : undefined;
     return { active: app.pairing, rev: app.accountsRev(), ...(target ? { target: pairingId(target) } : {}) };
   });
@@ -44,6 +44,8 @@
 
   function begin() {
     failed = null;
+    // Try again, still for the same accounts: counted from now (a failed save of ours moved the count).
+    if (holds(bound, app.account, app.accounts)) bound = { ...bound, rev: app.accountsRev() };
     pairing?.cancel();
     // No config, no relays: nothing to pair over (and no relay the owner didn't choose).
     if (!app.relays.length) { pairing = null; failed = 'no-answer'; return; }

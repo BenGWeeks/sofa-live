@@ -21,7 +21,7 @@ import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
   SIGN_MAX_BYTES, StorageBroken, unconfirmed, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
-import { ACCOUNT_KEY, pairingId, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, bumpAccountsRev, loadAccounts, pairingId, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
 import { MAX_MESSAGE_CHARS, signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
 import { FakeBus, FakeLocks } from './fake-locks.ts';
@@ -1909,6 +1909,70 @@ describe('accounts: Follow across a switch', () => {
     expect(await pending).toBe('followed');
     expect(await out).toBe('signed-out');
     expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
+  });
+
+  it('GPT (d): Sign out asked during a Follow retry, the retry’s signature clears “Phone not answering”: the question still stands, and a confirm made stale by something else stops nothing', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => {
+      if (held.wait) await held.wait;
+      return finalizeEvent(structuredClone(tpl), me.sk);
+    } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    // The phone didn't answer last time.
+    const list = loadAccounts(memory(store)).map((x) => (x.pubkey === me.pk ? { ...x, silent: true } : x));
+    store.set(ACCOUNTS_KEY, JSON.stringify(list));
+    t.app.reconcileAccount();
+    held.wait = new Promise((r) => { answer = r; });
+    const retry = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const opening = t.app.pairing!, rev = t.app.accountsRev(); // "Sign out of me?" opens now
+    answer();
+    await vi.waitFor(() => expect(t.app.accounts.find((x) => x.pubkey === me.pk)!.silent).toBe(false)); // cleared by the retry's signature
+    expect(t.app.accountsRev()).toBe(rev); // not a change of accounts
+    // Something that is a change happens elsewhere (B signed out of), so the question is stale: refused, and the Follow goes on.
+    bumpAccountsRev(memory(store));
+    expect(await t.app.forgetAccount(opening, opening, rev)).toBe('changed');
+    expect(await retry).toBe('followed');
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('a refused or stale request of each kind stops nothing: the Follow at the phone goes on and is sent', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => { if (held.wait) await held.wait; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const mine = t.app.pairing!, ofB = pairingId(t.app.accounts.find((x) => x.pubkey === B.pk)!);
+    const stale = t.app.accountsRev() - 1;
+    const refused: [string, () => Promise<unknown>, unknown][] = [
+      ['sign-in, stale count', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: mine, rev: stale }), 'changed'],
+      ['sign-in, another active pairing', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: ofB, rev: t.app.accountsRev() }), 'changed'],
+      ['sign-in, no longer wanted', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, () => false), false],
+      ['sign-out, another pairing', () => t.app.signOut(ofB), 'changed'],
+      ['sign-out, stale count', () => t.app.signOut(mine, stale), 'changed'],
+      ['forget the active one, stale count', () => t.app.forgetAccount(mine, mine, stale), 'changed'],
+      ['forget another, stale count', () => t.app.forgetAccount(ofB, mine, stale), 'changed'],
+      ['switch to someone not paired', () => t.app.switchTo(C.pk), 'gone'],
+    ];
+    for (const [what, request, result] of refused) {
+      held.wait = new Promise((r) => { answer = r; });
+      const asked = t.asked.length, sent = t.sent.length;
+      const pending = change(t, host.pk, t.app.follows?.has(host.pk) ? 'unfollow' : 'follow');
+      await vi.waitFor(() => expect(t.asked, what).toHaveLength(asked + 1));
+      expect(await request(), what).toBe(result);
+      answer();
+      expect(await pending, what).toMatch(/^(followed|unfollowed)$/);
+      expect(t.sent, what).toHaveLength(sent + 1);
+    }
+    expect(t.app.account?.pubkey).toBe(me.pk);
   });
 
   it('a change worked out for A, committed once B is active: refused, nothing signed or sent; back as A, never on B’s list', async () => {

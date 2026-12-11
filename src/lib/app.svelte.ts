@@ -126,6 +126,8 @@ export interface PairingBound { active: string | null; target?: string; rev: num
 /** Still so: the same active pairing, and the target still paired (as it was). */
 export const holds = (bound: PairingBound, active: Account | null, list: Account[]): boolean =>
   (active ? pairingId(active) : null) === bound.active && (bound.target === undefined || list.some((a) => pairingId(a) === bound.target));
+/** A dry run of a change of accounts found nothing to refuse: it goes ahead. */
+const GO = Symbol('go');
 /** Someone else was made active while a change of accounts waited its turn. */
 const AGAIN = Symbol('again');
 /** The account alone, as ACCOUNT_KEY holds it (no list fields). */
@@ -455,8 +457,6 @@ export class LiveApp {
    */
   async signIn({ pubkey, session }: Paired, wanted: () => boolean = () => true, bound?: PairingBound): Promise<boolean | 'full' | 'changed'> {
     this.reconcileAccount();
-    if (bound && !this.#unchanged(bound, this.account, this.accounts)) return 'changed'; // nothing stopped for an answer that is dropped
-    this.#stopSigning();
     const done = await this.#changeAccounts<false | 'full' | 'changed'>((active, list) => {
       if (!wanted()) return false;
       if (bound && !this.#unchanged(bound, active, list)) return 'changed'; // the guard: storage, under the lock
@@ -503,11 +503,20 @@ export class LiveApp {
    * waiting for another). `decide` then runs on what storage holds, and what it says is written
    * with nothing awaited in between: the accounts to keep and the one to make active (null:
    * none), or a result given back as it is. 'not-saved' if storage wouldn't take it: then
-   * nothing has changed (the list is put back if the active account couldn't be written). Every
-   * change of accounts goes this way, except the "Phone not answering" mark (#markSilent), which
-   * is written while a follow change may hold the lock (it is asking the phone).
+   * nothing has changed (the list is put back if the active account couldn't be written).
+   * `decide` is run first on what is stored, before anything is stopped or waited for: a request
+   * it refuses stops nothing (each time round, too). Every change of accounts goes this way,
+   * except the "Phone not answering" mark (#markSilent), which is written while a follow change
+   * may hold the lock (it is asking the phone), and which changes no pairing.
    */
   async #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, { stop = true } = {}): Promise<R | 'done' | 'not-saved'> {
+    /** `decide` on what is stored now, written nowhere: a refusal (stale, gone, full...) is given back before anything is stopped. */
+    const dryRun = (): R | 'not-saved' | typeof GO => {
+      let list: PairedAccount[];
+      try { list = loadAccounts(this.storage); } catch { return 'not-saved'; }
+      const next = decide(loadAccount(this.storage), list);
+      return isChange(next) ? GO : next as R;
+    };
     const work = (expected: string | undefined): R | 'done' | 'not-saved' | typeof AGAIN => {
       const active = loadAccount(this.storage);
       if (active?.pubkey !== expected) return AGAIN;
@@ -525,6 +534,9 @@ export class LiveApp {
     };
     for (let tries = 0; tries < 6; tries++) {
       const expected = loadAccount(this.storage)?.pubkey;
+      const dry = dryRun();
+      if (dry !== GO) return dry; // refused: nothing stopped (a Follow under way goes on)
+      if (stop) this.#stopSigning(); // the active account's signing waiting on the phone stops at once
       // `stop` false (the active account stays): its change isn't stopped, only waited for.
       const done = !expected ? work(expected) : stop ? await this.#waitForFollow(expected, () => work(expected)) : await this.#follow.exclusive(expected, () => work(expected));
       if (done !== AGAIN) return done;
@@ -577,10 +589,9 @@ export class LiveApp {
    * always wins: it is never undone by an older write.
    */
   async signOut(pairing?: string | null, rev?: number): Promise<SignOutResult> {
-    this.#stopSigning();
     this.reconcileAccount();
-    if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
-    // A follow change under way (in any window) finishes or stops before the account is forgotten.
+    // A follow change under way (in any window) finishes or stops before the account is forgotten
+    // (unless this is refused: then nothing is stopped).
     const done = await this.#changeAccounts<'changed'>((active, list) => {
       if (pairing !== undefined && !(active && pairingId(active) === pairing)) return 'changed' as const;
       if (rev !== undefined && loadAccountsRev(this.storage) !== rev) return 'changed' as const; // anything since the question opened
@@ -621,8 +632,9 @@ export class LiveApp {
       const i = list.findIndex((a) => samePairing(a, account));
       if (i < 0 || list[i]!.silent === silent) return;
       const next = list.map((a, j) => (j === i ? { ...a, silent } : a));
-      // Counted too (every write of the list is): a Pair again or Sign out open then asks again.
-      if (bumpAccountsRev(this.storage) && saveAccounts(this.storage, next)) this.accounts = next;
+      // Not counted: the mark changes no pairing and nobody's turn (Pair again checks its target's
+      // pairing itself), so a question open meanwhile isn't made to ask again for it.
+      if (saveAccounts(this.storage, next)) this.accounts = next;
     } catch { /* storage can't be read: the message still says it */ }
   }
 
