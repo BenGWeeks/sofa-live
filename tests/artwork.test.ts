@@ -4,7 +4,7 @@
  * starts over. (The NoGood Radio case: its image host doesn't answer; zap.stream's thumb loads.)
  */
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveStream } from '../src/lib/live/streams.ts';
 import Artwork, { LOAD_MS } from '../src/ui/parts/Artwork.svelte';
 import { reactive } from './reactive.svelte.ts';
@@ -27,9 +27,13 @@ function show(s: LiveStream) {
   flushSync();
   return props;
 }
-const img = () => document.querySelector('img');
+/** The picture on show (not a slow one still loading out of sight). */
+const img = () => document.querySelector<HTMLImageElement>('img:not(.waiting)');
 const shown = () => img()?.getAttribute('src') ?? null;
-const fail = () => { img()!.dispatchEvent(new Event('error')); flushSync(); };
+const imgs = () => [...document.querySelectorAll<HTMLImageElement>('img')];
+const imgOf = (url: string) => imgs().find((i) => i.getAttribute('src') === url) ?? null;
+const fail = (el = img()) => { el!.dispatchEvent(new Event('error')); flushSync(); };
+const load = (el = img()) => { el!.dispatchEvent(new Event('load')); flushSync(); };
 const placeholder = () => document.querySelector('.title')?.textContent ?? null;
 
 describe('Artwork: image, then thumb, then the gradient', () => {
@@ -53,7 +57,7 @@ describe('Artwork: image, then thumb, then the gradient', () => {
     show(stream());
     fail();
     fail();
-    expect(img()).toBeNull();
+    expect(imgs()).toEqual([]);
     expect(placeholder()).toBe('NoGood Radio');
   });
 
@@ -72,7 +76,7 @@ describe('Artwork: image, then thumb, then the gradient', () => {
   it('the same picture as image and thumb: tried once', () => {
     show(stream({ thumb: IMAGE }));
     fail();
-    expect(img()).toBeNull();
+    expect(imgs()).toEqual([]);
   });
 
   it('a stream update with a new image starts over: the new image is shown', () => {
@@ -96,58 +100,158 @@ describe('Artwork: image, then thumb, then the gradient', () => {
     expect(shown()).toBe('https://api-uk.zap.stream/abc/thumb.webp?n=2');
   });
 
+  it('back to an earlier image and thumb: what failed before is forgotten, and tried again', () => {
+    const props = show(stream());
+    fail();
+    fail();
+    expect(placeholder()).toBe('NoGood Radio');
+    props.stream = stream({ image: 'https://image.example.org/works.jpg' });
+    flushSync();
+    load();
+    expect(shown()).toBe('https://image.example.org/works.jpg');
+    props.stream = stream();
+    flushSync();
+    expect(shown()).toBe(IMAGE);
+    expect(placeholder()).toBeNull();
+  });
+
   it('no picture at all: the gradient', () => {
     show(stream({ image: '', thumb: '' }));
-    expect(img()).toBeNull();
+    expect(imgs()).toEqual([]);
     expect(placeholder()).toBe('NoGood Radio');
   });
 });
 
 describe('Artwork: a picture whose host never answers', () => {
-  const onScreen = { left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 } as DOMRect;
-  const offScreen = { left: 10, top: 5000, right: 110, bottom: 5050, width: 100, height: 50, x: 10, y: 5000 } as DOMRect;
+  /** IntersectionObserver as the browser has it: the test says what is on screen (after clipping). */
+  class FakeIO {
+    static all: FakeIO[] = [];
+    els = new Set<Element>();
+    cb: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+    constructor(cb: FakeIO['cb']) { this.cb = cb; FakeIO.all.push(this); }
+    observe(el: Element) { this.els.add(el); }
+    unobserve(el: Element) { this.els.delete(el); }
+    disconnect() { this.els.clear(); }
+    takeRecords() { return []; }
+  }
+  const see = (el: Element | null, yes = true) => { for (const io of FakeIO.all) if (el && io.els.has(el)) io.cb([{ target: el, isIntersecting: yes }]); };
+  const wait = (n = 1) => { vi.advanceTimersByTime(n * LOAD_MS); flushSync(); };
+  beforeEach(() => { vi.useFakeTimers(); FakeIO.all = []; vi.stubGlobal('IntersectionObserver', FakeIO); });
   const real = Element.prototype.getBoundingClientRect;
-  afterEach(() => { vi.useRealTimers(); Element.prototype.getBoundingClientRect = real; });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); Element.prototype.getBoundingClientRect = real; });
 
-  it('on screen and not loaded after two checks: counts as failed, so the thumb shows', () => {
-    vi.useFakeTimers();
-    Element.prototype.getBoundingClientRect = () => onScreen;
+  it('on screen and not loaded after two checks: steps aside, so the thumb shows', () => {
     show(stream());
-    vi.advanceTimersByTime(LOAD_MS);
-    flushSync();
+    see(img());
+    wait();
     expect(shown()).toBe(IMAGE); // just seen: one more interval
-    vi.advanceTimersByTime(LOAD_MS);
-    flushSync();
+    wait();
+    expect(shown()).toBe(THUMB);
+  });
+
+  it('a slow image keeps loading out of sight, and takes over from the thumb when it arrives', () => {
+    show(stream());
+    const first = img()!;
+    see(first);
+    wait(2);
+    expect(shown()).toBe(THUMB);
+    // The very same element, still there (still loading), only hidden.
+    expect(imgOf(IMAGE)).toBe(first);
+    expect(first.classList.contains('waiting')).toBe(true);
+    load(first);
+    expect(shown()).toBe(IMAGE);
+    expect(img()).toBe(first);
+    expect(imgOf(THUMB)).toBeNull();
+  });
+
+  it('a slow image that then gives an error is done with: the thumb stays', () => {
+    show(stream());
+    const first = img()!;
+    see(first);
+    wait(2);
+    fail(first);
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+  });
+
+  it('both slow: the gradient, with both still loading out of sight; the first to arrive shows', () => {
+    show(stream());
+    see(img());
+    wait(2);
+    see(img());
+    wait(2);
+    expect(placeholder()).toBe('NoGood Radio');
+    expect(imgs().map((i) => i.getAttribute('src'))).toEqual([IMAGE, THUMB]);
+    load(imgOf(THUMB));
     expect(shown()).toBe(THUMB);
   });
 
   it('loaded in time: kept', () => {
-    vi.useFakeTimers();
-    Element.prototype.getBoundingClientRect = () => onScreen;
     show(stream());
-    img()!.dispatchEvent(new Event('load'));
-    vi.advanceTimersByTime(5 * LOAD_MS);
-    flushSync();
+    see(img());
+    load();
+    wait(5);
     expect(shown()).toBe(IMAGE);
   });
 
-  it('seen on screen once, then scrolled off before the second check: not failed', () => {
-    vi.useFakeTimers();
-    Element.prototype.getBoundingClientRect = () => onScreen;
+  it('a removed element’s late load doesn’t count for the picture shown now: the thumb keeps its deadline', () => {
     show(stream());
-    vi.advanceTimersByTime(LOAD_MS);
-    Element.prototype.getBoundingClientRect = () => offScreen;
-    vi.advanceTimersByTime(LOAD_MS);
+    const first = img()!;
+    fail(first);
+    expect(shown()).toBe(THUMB);
+    load(first); // the image's element, gone: its load is nobody's
+    see(img());
+    wait(2);
+    expect(placeholder()).toBe('NoGood Radio');
+  });
+
+  it('the same picture on a fresh element (after an update) gets its own deadline, even if it loaded before', () => {
+    const props = show(stream());
+    see(img());
+    load();
+    props.stream = stream({ thumb: 'https://api-uk.zap.stream/abc/thumb.webp?n=2' });
     flushSync();
+    const fresh = img()!;
+    expect(fresh.getAttribute('src')).toBe(IMAGE);
+    see(fresh);
+    wait(2);
+    expect(shown()).toBe('https://api-uk.zap.stream/abc/thumb.webp?n=2');
+  });
+
+  it('an element from before an update, loading late, doesn’t count for the fresh one: it still steps aside when slow', () => {
+    const props = show(stream());
+    const old = img()!;
+    props.stream = stream({ thumb: 'https://api-uk.zap.stream/abc/thumb.webp?n=2' });
+    flushSync();
+    const fresh = img()!;
+    expect(fresh).not.toBe(old);
+    load(old); // the old element's load, late: it is off the page
+    see(fresh);
+    wait(2);
+    expect(shown()).toBe('https://api-uk.zap.stream/abc/thumb.webp?n=2');
+  });
+
+  it('seen on screen once, then scrolled off before the second check: not slow', () => {
+    show(stream());
+    see(img());
+    wait();
+    see(img(), false);
+    wait();
     expect(shown()).toBe(IMAGE);
   });
 
-  it('off screen (a lazy picture not asked for yet): never failed for that', () => {
-    vi.useFakeTimers();
-    Element.prototype.getBoundingClientRect = () => offScreen;
+  it('clipped out of sight (a tile scrolled out of its shelf), however near the window: never slow', () => {
+    // The window would say on screen; what counts is the observer, which knows the shelf clips it.
+    Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 }) as DOMRect;
     show(stream());
-    vi.advanceTimersByTime(10 * LOAD_MS);
-    flushSync();
+    see(img(), false);
+    wait(10);
+    expect(shown()).toBe(IMAGE);
+  });
+
+  it('off screen (a lazy picture not asked for yet): never slow for that', () => {
+    show(stream());
+    wait(10);
     expect(shown()).toBe(IMAGE);
   });
 });
