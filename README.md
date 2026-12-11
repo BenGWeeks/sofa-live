@@ -118,10 +118,11 @@ The steps:
    answer**, both questions; else "Your relay … didn't answer" (or, for one that wants a log-in
    first, which this TV can't do, says so), naming it. Of the configured and signer's relays,
    all but one must answer when there are three or more. Relays need not agree or hold a list:
-   empty ones don't outvote the one that has it. A relay cut off part way through its answer
-   (too many messages or lists, past the read's budget of all characters, or out of time), or
-   anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either list),
-   refuses it as "couldn't be read in full".
+   empty ones don't outvote the one that has it. A relay still answering when the time runs out
+   hasn't answered (what it did send counts in K). A relay cut off part way through its answer
+   (too many messages or lists, past the read's budget of all characters, or its connection
+   lost), or anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either
+   list), refuses it as "couldn't be read in full".
 2. **Only relays it can use:** every relay your relay list says you write to must be `wss://`
    on a public host. One written without a scheme (`relay.example.org`) is taken as
    `wss://relay.example.org`, as other apps do. One that isn't usable (`ws://`, an IP address,
@@ -153,8 +154,14 @@ The steps:
    NTP). The new list is dated now, or one second after K if K is dated later (another device's
    clock ahead). If that would put it more than 10 minutes past now, it is refused ("Your follow
    list is dated ahead of this TV's clock"): a list dated far in the future could not be
-   replaced by any other app until then. How old K is, or how quiet the relays are, doesn't
-   matter.
+   replaced by any other app until then. How old K is doesn't matter. One check that the TV's
+   clock isn't an hour or more ahead: something from someone else dated within the last hour by
+   it must have been seen (a live stream, a chat message, this session), or else, before your
+   phone is asked, the configured relays are asked for a few notes (kind 1) from the last hour;
+   one from someone else, with a good signature, is enough. None: "Couldn't check this TV's
+   clock against the relays". A change of this TV's own, unconfirmed and dated more than 10
+   minutes ahead (made while the clock was fast), is never sent again: K goes back, as if every
+   relay had refused it.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries
    65,535; the rest is room for what a signer adds): about 770 people, about 580 if every entry
    carries a relay hint, fewer with petnames. Whether that fits in practice also depends on your
@@ -165,24 +172,34 @@ The steps:
    or a relay gone, and nothing is sent), makes the signed list K (see above), and sends it to
    the configured relays and the relays you write to, each send checking first that the same
    account is still signed in, and G. Then:
-   - **A relay said OK:** done (confirmed); the button and the From people you follow row show
-     it, as do other windows.
+   - **A relay said OK** (or "duplicate:", it has it already)**:** done (confirmed); the button
+     and the From people you follow row show it, as do other windows. A change a relay has sent
+     back (confirmed) is never undone, whatever the sending says after.
    - **Every relay refused it (OK false), or it never reached one:** "Every relay refused your
      change" or "No relay could be reached", and K goes back to what it was, so it can be tried
-     again with a fresh signature. A change this TV sent before and is still unconfirmed is
-     never lost this way: K goes back to it.
+     again with a fresh signature. K goes back to what it would be without this change, with
+     every list seen meanwhile taken in (the newest wins). A change this TV sent before and is
+     still unconfirmed is never lost this way: K goes back to it, with anything seen about it
+     meanwhile (a relay confirming it, or another app's list crossing it).
    - **Sent, but no relay answered** (or it was stopped after sending): "Your change may not have
      been saved"; it stays K, unconfirmed, so your next change builds on it, and pressing the
      same button again sends it again (no new signature) until a relay has it.
    - **K moved on while it was being sent:** sending stops, and it says so ("check it in another
      app before trying again"): part of it may have gone out.
+   - **Storage won't keep how it went** (or the signed list was written but couldn't be read
+     back, so it may be K: then it isn't sent): "Your change may not have been saved". This
+     window takes K as it should be, and the next change waits until storage keeps it ("This
+     TV's storage won't keep what Follow needs"). Asked to send again, and a relay confirmed it
+     before you pressed: "Already saved".
 
 **When two changes cross.** If, while a change from this TV is unconfirmed, a list from another
 app turns up dated between that change and the list it was made from, either could be the one
 you meant, and keeping either would drop the other's change. Follow then refuses ("Your follow
 list was changed in another app while a change from this TV was unconfirmed") and changes
-nothing until a newer list settles it (any change made in another app). Nothing is sent from
-this TV meanwhile, not even the unconfirmed change.
+nothing until a newer list settles it ("Make any follow change in another app, then try
+again"), or a relay is seen to hold this TV's change (then the relays keep it, and the other is
+already lost). Nothing is sent from this TV meanwhile, not even the unconfirmed change. The
+same holds for a second unconfirmed change on top of a first: a list crossing the first counts.
 
 Sign-out, and signing in as someone else, take the same lock first: in any window, a change
 under way is told to stop, and the sign-out waits until it has (or has finished sending); a
@@ -194,12 +211,17 @@ change you confirmed is finished, and how it went is always said. The From peopl
 row shows K. K stays on this TV after sign-out (it is your public list; signing in again
 starts from it).
 
-Two limits, accepted as they are:
+Three limits, accepted as they are:
 
 - **Your own relays count too.** Every relay you write to must answer. If one of them is down,
   or wants a log-in to read, Follow names it and changes nothing until it answers (or you take
   it out of your relay list in another app). That is the safe way round, but it means Follow
   can refuse more often than you'd expect.
+- **Two windows in the same instant.** If a second window of the app checks a newer list (made
+  in another app) in the very moment before this window sends its change, and has not yet
+  written it to K, this window can't see it, and sends: the same as two apps changing your list
+  in the same few seconds, which no Nostr app can prevent. The other window then sees K move
+  under it and says so.
 - **One gap remains.** One of the configured and signer's relays is allowed to miss the read
   (when there are three or more). If that relay is the only one holding your newest list (or
   relay list), and this TV has never seen it (you changed it in another app, and its newest
@@ -392,11 +414,12 @@ Everything from a relay or a stream host is untrusted.
 - **No secrets:** none in the repo, and none needed. Signing in keeps, in this app's browser
   storage: your public key, a throwaway client key made for that pairing (it only identifies the
   TV to your phone), your signer's public key and relays, whether posting is allowed, whether
-  this TV has told you follow lists are public, the id and date of the newest follow list and
-  relay list it has seen for you, and the last follow list it signed for you (public once sent).
-  Those three Follow records stay after you sign out (they are public data, and keep a later
-  sign-in from building on an older list). The lock on changing your list is a Web Lock, not
-  stored. The
+  this TV has told you follow lists are public, and two Follow records per person: K, the newest
+  follow list it knows for you, in full (`sofa-live:follow-known:<key>`, with, while a change of
+  this TV's is unconfirmed, the list it was made from and what K was before it), and the newest
+  relay list (`sofa-live:relays-known:<key>`). Both stay after you sign out (they are public
+  data, and keep a later sign-in from building on an older list). The locks on changing your list
+  and on K are Web Locks, not stored. The
   pairing's one-time secret is dropped. Never a private key of yours.
 - **Posting is off in this version:** chat posting and zaps are locked off (see Posting and
   zaps). The one thing this version can sign is your follow list, when you choose Follow or

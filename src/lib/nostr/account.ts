@@ -397,19 +397,25 @@ export const publishToRelays: Publisher = async (event, relays, { signal, WS, ma
   const ok: string[] = [], failed: string[] = [];
   const sent = new Set<string>();
   const refused = new Set<string>();
+  /** OK false "duplicate:": the relay already has it, which is as good as OK. */
+  const has = new Set<string>();
   const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
-  // An explicit OK false for this event (a duplicate is no refusal: the relay has it).
+  // An explicit OK false for this event; a duplicate is no refusal: the relay has it (as good as OK).
   const answeredBy = (url: string, data: string) => {
     if (!data.includes('"OK"') || !data.includes(event.id)) return;
     try {
       const m = JSON.parse(data) as unknown[];
-      if (Array.isArray(m) && m[0] === 'OK' && m[1] === event.id && m[2] === false && !(typeof m[3] === 'string' && m[3].startsWith('duplicate:'))) refused.add(normalizeURL(url));
+      if (!Array.isArray(m) || m[0] !== 'OK' || m[1] !== event.id || m[2] !== false) return;
+      if (typeof m[3] === 'string' && m[3].startsWith('duplicate:')) has.add(normalizeURL(url)); else refused.add(normalizeURL(url));
     } catch { /* not an OK */ }
   };
-  const result = () => ({
-    ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))),
-    rejected: targets.filter((t) => !ok.includes(t) && refused.has(normalizeURL(t))),
-  });
+  const result = () => {
+    const good = targets.filter((t) => ok.includes(t) || has.has(normalizeURL(t)));
+    return {
+      ok: good, failed: targets.filter((t) => !good.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))),
+      rejected: targets.filter((t) => !good.includes(t) && refused.has(normalizeURL(t))),
+    };
+  };
   if (signal?.aborted || (mayPublish && !mayPublish())) return { ok: [], failed: targets, sent: [], rejected: [] };
   let stop = () => undefined as void;
   const stopped = new Promise<void>((resolve) => { stop = () => { close(); resolve(); }; signal?.addEventListener('abort', stop, { once: true }); });

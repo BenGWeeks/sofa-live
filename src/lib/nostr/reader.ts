@@ -49,7 +49,8 @@ export interface QueryResult {
   /**
    * Messages for this question that were dropped (too big, not JSON, not text, or not an event
    * within the caps), and relays cut off part way through an answer (by a cap on messages,
-   * events or all characters, or the time limit): what they had still to send was not read.
+   * events or all characters, or a lost connection): what they had still to send was not read.
+   * A relay the time limit ends is not a drop: it hasn't answered (no EOSE).
    */
   dropped: number;
   /** Why relays closed the question (CLOSED), as they said it (untrusted, at most 200 characters each). */
@@ -144,13 +145,14 @@ export class SocketReader implements RelayReader {
       const sub = subId();
       let chars = 0, opened = 0, finished = 0, eose = 0, dropped = 0, pending = targets.length, settled = false;
       const closed: string[] = [];
-      /** Relays that have begun to answer (sent an event) and not finished: cut off now, they count as a drop. */
+      /** Relays that have begun to answer (sent an event) and not finished: cut off by the budget, they count as a drop. */
       const answering = new Set<WebSocket>();
-      const finish = (error?: Error) => {
+      /** Ends the question. The time limit: relays still answering simply haven't answered (no EOSE). The budget: they are cut off, a drop. */
+      const finish = (error?: Error, budget = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        dropped += answering.size;
+        if (budget) dropped += answering.size;
         signal?.removeEventListener('abort', onAbort);
         for (const ws of sockets) shut(ws, sub);
         if (error) reject(error);
@@ -172,13 +174,14 @@ export class SocketReader implements RelayReader {
           opened++;
           try { ws.send(JSON.stringify(['REQ', sub, ...filters])); } catch { end(); }
         };
-        ws.onerror = end;
-        ws.onclose = end;
+        // The connection lost part way through an answer: what it still had to send was not read (a drop).
+        ws.onerror = () => { if (answering.has(ws)) cut(); else end(); };
+        ws.onclose = () => { if (answering.has(ws)) cut(); else end(); };
         ws.onmessage = (m: MessageEvent) => {
           if (ended || settled) return;
           if (typeof m.data !== 'string') { cut(); return; } // relays speak text: not one to read
           chars += Math.max(MESSAGE_COST, m.data.length);
-          if (chars > maxChars) { answering.add(ws); finish(); return; } // what it held is not read: a drop, not a quiet end
+          if (chars > maxChars) { answering.add(ws); finish(undefined, true); return; } // what it held is not read: a drop, not a quiet end
           if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { cut(); return; }
           const msg = readMessage(m.data, sub, maxMessageChars);
           if (msg === 'dropped') { dropped++; return; }

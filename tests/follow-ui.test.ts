@@ -312,6 +312,25 @@ describe('the Follow button', () => {
     expect((sent[1] as { id: string }).id).toBe((sent[0] as { id: string }).id);
   });
 
+  it('GPT: asked to send again, and a relay confirmed it before Follow was pressed: “Already saved”, nothing sent again', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    publishOk = false;
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts().some((t) => t.startsWith('Your change may not have been saved'))).toBe(true));
+    flushSync();
+    publishOk = true;
+    await ask('Follow Goat Farmer?');
+    expect(dialogText()).toContain('No relay has confirmed your last change');
+    reader.events.push(sent[0] as never); // a relay has it now
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Already saved'));
+    expect(sent).toHaveLength(1);
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+  });
+
   it('leaving the player after confirming still finishes the change', async () => {
     await start();
     await openPlayer(`${host.pk}:a`);

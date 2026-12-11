@@ -73,7 +73,7 @@
     app.toast('Your phone will ask you to approve');
     try {
       const done = await app.commitFollow(plan);
-      if (app.pairing === plan.pairing) app.toast(done === 'followed' ? `Following ${who}` : `Unfollowed ${who}`, 'ok');
+      if (app.pairing === plan.pairing) app.toast(done === 'saved' ? 'Already saved' : done === 'followed' ? `Following ${who}` : `Unfollowed ${who}`, 'ok');
     } catch (e) {
       sayWhy(e, plan.pairing);
     } finally {

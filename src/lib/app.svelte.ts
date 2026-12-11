@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CONFLICT, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -162,6 +162,8 @@ export class LiveApp {
   /** What each kept announcement says, by event id: worked out (host proof checked) once, as it is kept. */
   #described = new Map<string, Described>();
   #toastId = 0;
+  /** The newest created_at of any event checked (not the signed-in person's own). */
+  #newestSeenAt = 0;
   #phone: PhoneSigner;
   #publish: Publisher;
   /** Signatures being asked of the phone: stopped at once on sign out. */
@@ -176,7 +178,13 @@ export class LiveApp {
     this.reader = deps.reader ?? new SocketReader();
     this.storage = deps.storage ?? globalThis.localStorage;
     this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-    this.verify = deps.verify ?? signedEvent;
+    // Every event checked also says the relays are live by this TV's clock (Follow's clock check): anyone's but the signed-in person's own (this TV may have dated those).
+    const check = deps.verify ?? signedEvent;
+    this.verify = (e) => {
+      const good = check(e);
+      if (good && e.created_at > this.#newestSeenAt && e.pubkey !== this.account?.pubkey) this.#newestSeenAt = e.created_at;
+      return good;
+    };
     this.#config = deps.config ?? fetchConfig;
     this.settings = loadSettings(this.storage);
     this.#follow = new FollowEditor({
@@ -189,6 +197,7 @@ export class LiveApp {
       },
       publish: (event, relays, options) => this.#publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
+      newestEventAt: () => this.#newestSeenAt,
     }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
     // Another window signing out (or in as someone else) asks this one to stop its follow change.
     this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);

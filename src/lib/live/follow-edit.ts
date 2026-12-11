@@ -163,25 +163,30 @@ type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /**
  * K: the newest list of a kind this TV knows for a person, in full. When it is this TV's own
- * change (`parent` set: the list it was made from), also whether a relay has confirmed it, a
- * list from another app dated between the two (`conflict`: then nothing more is changed until
- * a newer list settles it), and what K was before it (`prev`, to go back to if it never left).
+ * change (`parent` set: the list it was made from), also: whether a relay has confirmed it; the
+ * newest list from another app dated between it and `floor` (the oldest unconfirmed parent
+ * under it) while it is unconfirmed (`conflict`: then nothing more is changed until a newer list,
+ * or a confirmation, settles it); and what K would be had it never been made (`prev`: K before
+ * it, with every list seen since taken in), to go back to if it never left.
  */
 export interface Known {
   list: Event;
   parent: Event | null;
   confirmed: boolean;
   conflict: Event | null;
+  floor: Event | null;
   prev: Known | null;
 }
 
-/** Storage that couldn't be read (or holds something unreadable): an error, never "nothing". */
+/** Storage that couldn't be read (or holds something unreadable, or won't take a write): an error, never "nothing". */
 export class StorageBroken extends Error {}
+/** Written, but not read back as written: it may or may not be there. */
+export class StorageUnsure extends StorageBroken {}
 
 /** Where K is kept for `pubkey`: one record per person and kind. */
 export const knownKey = (kind: number, pubkey: string): string => (kind === FOLLOW_LIST_KIND ? 'sofa-live:follow-known:' : 'sofa-live:relays-known:') + pubkey;
 
-const settled = (list: Event): Known => ({ list, parent: null, confirmed: true, conflict: null, prev: null });
+const settled = (list: Event): Known => ({ list, parent: null, confirmed: true, conflict: null, floor: null, prev: null });
 
 /** K, read and checked (signatures, owner, kind); null if there is none. Anything else throws StorageBroken. */
 export function loadKnown(storage: Store, kind: number, pubkey: string, verify: (e: Event) => boolean): Known | null {
@@ -189,49 +194,65 @@ export function loadKnown(storage: Store, kind: number, pubkey: string, verify: 
   try { raw = storage.getItem(knownKey(kind, pubkey)); } catch { throw new StorageBroken('Storage couldn’t be read'); }
   if (raw === null) return null;
   const good = (e: unknown): e is Event => !!e && typeof e === 'object' && newestSigned([e as Event], kind, pubkey, verify) === e;
+  const maybe = (e: unknown) => e === null || good(e);
   const check = (k: Known | null, depth: number): Known => {
-    if (!k || typeof k !== 'object' || !good(k.list) || (k.parent !== null && !good(k.parent)) || (k.conflict !== null && !good(k.conflict))
+    if (!k || typeof k !== 'object' || !good(k.list) || !maybe(k.parent) || !maybe(k.conflict) || !maybe(k.floor)
       || typeof k.confirmed !== 'boolean' || (k.prev !== null && depth > 0)) throw new StorageBroken('Storage holds something unreadable');
-    return { list: k.list, parent: k.parent, confirmed: k.confirmed, conflict: k.conflict, prev: k.prev && check(k.prev, depth + 1) };
+    return { list: k.list, parent: k.parent, confirmed: k.confirmed, conflict: k.conflict, floor: k.floor, prev: k.prev && check(k.prev, depth + 1) };
   };
   try { return check(JSON.parse(raw) as Known, 0); } catch { throw new StorageBroken('Storage holds something unreadable'); }
 }
 
-/** Write K, and read it back: StorageBroken if it isn't what was written. */
+const sameKnown = (a: Known | null, b: Known | null): boolean => a === b || (!!a && !!b && a.list.id === b.list.id && a.confirmed === b.confirmed && a.parent?.id === b.parent?.id
+  && a.conflict?.id === b.conflict?.id && a.floor?.id === b.floor?.id && sameKnown(a.prev, b.prev));
+
+/** Write K, and read it back: StorageBroken if it couldn't be written, StorageUnsure if it isn't read back as written. */
 export function saveKnown(storage: Store, kind: number, pubkey: string, k: Known, verify: (e: Event) => boolean): void {
   try { storage.setItem(knownKey(kind, pubkey), JSON.stringify(k)); } catch { throw new StorageBroken('Storage won’t keep it'); }
-  const back = loadKnown(storage, kind, pubkey, verify);
-  if (!back || back.list.id !== k.list.id || back.confirmed !== k.confirmed || back.conflict?.id !== k.conflict?.id || back.parent?.id !== k.parent?.id) throw new StorageBroken('Storage didn’t keep it');
+  let back: Known | null;
+  try { back = loadKnown(storage, kind, pubkey, verify); } catch { throw new StorageUnsure('Storage couldn’t be read back'); }
+  if (!sameKnown(back, k)) throw new StorageUnsure('Storage didn’t keep it');
 }
 
 /**
  * K after `e` (a checked list of the kind) is seen; null if unchanged. Newer: it is K (whatever
- * K was). K itself, seen from a relay: confirmed. Older than K but newer than the list this TV's
- * own change was made from, while that change is unconfirmed: a conflict (another app changed
- * it meanwhile; which to keep is for the person to decide).
+ * K was). K itself, seen from a relay: confirmed (and any conflict with it settled: relays keep
+ * it). Older than this TV's unconfirmed change but newer than its floor: a conflict (the newest
+ * such). And whatever it is, it is taken into `prev` too, so going back never loses it.
  */
 export function observeKnown(k: Known | null, e: Event): Known | null {
   if (!k || isNewerList(e, k.list)) return settled(e);
-  if (e.id === k.list.id) return k.parent && !k.confirmed ? { ...k, confirmed: true } : null;
-  if (k.parent && !k.confirmed && !k.conflict && e.id !== k.parent.id && isNewerList(e, k.parent)) return { ...k, conflict: e };
-  return null;
+  let next = k;
+  const prev = k.prev && observeKnown(k.prev, e);
+  if (prev) next = { ...next, prev, floor: k.prev!.confirmed !== prev.confirmed && prev.confirmed ? k.parent : next.floor };
+  if (e.id === k.list.id) {
+    if (k.parent && !k.confirmed) next = { ...next, confirmed: true, conflict: null };
+  } else if (k.parent && !k.confirmed && e.id !== k.parent.id && isNewerList(e, k.floor ?? k.parent) && (!k.conflict || isNewerList(e, k.conflict))) {
+    next = { ...next, conflict: e };
+  }
+  return next === k ? null : next;
 }
 
-/** K once this TV's own change `event` (made from `parent`) is to be sent. */
+/** K once this TV's own change `event` (made from `parent`, K) is to be sent. */
 export function adoptKnown(k: Known | null, event: Event, parent: Event): Known {
-  return { list: event, parent, confirmed: false, conflict: null, prev: k ? { ...k, prev: null } : null };
+  return {
+    list: event, parent, confirmed: false, conflict: null,
+    floor: k && unconfirmed(k) ? (k.floor ?? k.parent) : parent,
+    prev: k ? { ...k, prev: null } : null,
+  };
 }
 
 /**
- * K once sending `event` has ended: confirmed (a relay said OK), or (`gone`: it certainly never
- * reached a relay) back to what K was before, with any conflict seen meanwhile taken in. null if
- * unchanged (K has moved on).
+ * K once sending `event` has ended: confirmed (a relay said OK, or already has it), or (`gone`:
+ * it certainly never reached a relay) back to what K would be without it (`prev`, with every
+ * list seen since). null if unchanged: K has moved on, or a relay has confirmed it meanwhile (a
+ * confirmed change is never undone).
  */
 export function settleKnown(k: Known | null, event: Event, outcome: 'ok' | 'gone'): Known | null {
   if (!k || k.list.id !== event.id) return null;
-  if (outcome === 'ok') return k.confirmed ? null : { ...k, confirmed: true };
-  if (!k.prev) return null;
-  return (k.conflict && observeKnown(k.prev, k.conflict)) || k.prev;
+  if (outcome === 'ok') return k.confirmed ? null : { ...k, confirmed: true, conflict: null };
+  if (k.confirmed || !k.prev) return null;
+  return k.prev;
 }
 
 /** This TV's own change, not yet confirmed by any relay (Follow again sends it again). */

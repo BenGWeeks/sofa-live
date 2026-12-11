@@ -97,7 +97,8 @@ the app's connection in your signer app), then tell us.
   newest relay list seen for you, stay in this TV's storage after sign-out: they are public data (no key
   or secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
   public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. The
-  TV's own clock is trusted: a new list is never dated more than 10 minutes past it.
+  TV's own clock is trusted, once something from someone else dated within its last hour has been
+  seen (else the relays are asked for one): a new list is never dated more than 10 minutes past it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is

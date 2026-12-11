@@ -27,7 +27,7 @@ import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { normalizeURL } from 'nostr-tools/utils';
 import {
   adoptKnown, changedTags, coversRelays, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
-  settleKnown, unconfirmed, uniqueRelays, writeRelays, type FollowAction, type Known,
+  settleKnown, StorageUnsure, unconfirmed, uniqueRelays, writeRelays, type FollowAction, type Known,
 } from './live/follow-edit.ts';
 import { followFilter } from './live/follows.ts';
 import { loadAccount, PairingCancelled, PairingOverBudget, samePairing, signedAsAsked, SignatureRefused, type Account, type Publisher, type PublishResult } from './nostr/account.ts';
@@ -51,15 +51,17 @@ export const BUSY = 'A follow change is already under way on this TV, so nothing
 export const CHANGED_BEFORE = 'Your follow list changed since it was read, so nothing was changed. Try again';
 export const CHANGED_MEANWHILE = 'Your follow list changed while this was under way, so nothing was sent. Try again';
 export const CHANGED_WHILE_SENDING = 'Your follow list changed while this was being sent: check it in another app before trying again';
-export const CONFLICT = 'Your follow list was changed in another app while a change from this TV was unconfirmed, so nothing was changed. Check it in another app';
+export const CONFLICT = 'Your follow list was changed in another app while a change from this TV was unconfirmed, so nothing was changed. Make any follow change in another app, then try again';
+export const CLOCK_UNCHECKED = 'Couldn’t check this TV’s clock against the relays, so nothing was changed. Check the TV’s date and time, then try again';
 export const RELAYS_CHANGED = 'Your relays changed while this was under way, so nothing was sent. Try again';
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
 export const NOTHING_TO_CHANGE = 'There’s nothing to change in your follow list';
 export const PHONE_REFUSED = 'Your phone didn’t sign it, so nothing was changed. If it keeps refusing, sign out and sign in again on your phone';
-export const MAYBE_SAVED = 'Your change may not have been saved: it was sent, but no relay confirmed it. Press the same button again to send it again';
+export const MAYBE_SAVED = 'Your change may not have been saved: no relay has confirmed it. Press the same button again to send it again';
 export const NOT_SENT = 'No relay could be reached, so nothing was changed';
 export const REJECTED = 'Every relay refused your change, so nothing was changed';
-export type FollowDone = 'followed' | 'unfollowed';
+/** Done; or `saved`: a change sent before, which a relay has confirmed since it was asked about. */
+export type FollowDone = 'followed' | 'unfollowed' | 'saved';
 
 /** How a relay is named in a message: its address, plain and short (it comes from the person's relay list). */
 /** K is this TV's own unconfirmed change, and it changed `pubkey`: Follow (or Unfollow) sends it again. */
@@ -107,6 +109,8 @@ export interface FollowHost {
   publish: Publisher;
   /** K (the follow list) changed for `pubkey`: the follows row. */
   knownChanged(pubkey: string, known: Known): void;
+  /** The newest created_at of any checked event not by the signed-in person (this session): the clock check. */
+  newestEventAt(): number;
 }
 
 /** One relay's answer to one question. */
@@ -121,6 +125,12 @@ export class FollowEditor {
   #running = new Map<AbortController, string>();
   /** Lists seen but not yet in storage, by kind and person: counted in K meanwhile; any left after a write is NO_STORAGE. */
   #unwritten = new Map<string, Event[]>();
+  /**
+   * Changes to K that storage didn't take (or didn't read back), by kind and person: counted in K
+   * meanwhile (in this window), and tried again before the next change, which is refused until
+   * one of them is kept.
+   */
+  #unsettled = new Map<string, (k: Known | null) => Known | null>();
   /** Writes to K under way. */
   #writing = new Set<Promise<void>>();
 
@@ -196,16 +206,41 @@ export class FollowEditor {
   /** K now: what storage holds, with anything seen and not yet written taken in. StorageBroken if storage can't be read. */
   known(kind: number, pubkey: string): Known | null {
     let k = loadKnown(this.#host.storage, kind, pubkey, (e) => this.#host.verify(e));
+    const change = this.#unsettled.get(`${kind}:${pubkey}`);
+    if (change) k = change(k) ?? k;
     for (const e of this.#unwritten.get(`${kind}:${pubkey}`) ?? []) k = observeKnown(k, e) ?? k;
     return k;
   }
 
-  /** K, once everything seen is written: NO_STORAGE if any of it couldn't be (or storage can't be read). */
+  /** K, once everything seen (and any change storage didn't take) is written: NO_STORAGE if any of it couldn't be. */
   async #knownWritten(kind: number, pubkey: string): Promise<Known | null> {
+    const key = `${kind}:${pubkey}`;
     await this.settle();
-    if (this.#unwritten.has(`${kind}:${pubkey}`)) { this.#flush(kind, pubkey); await this.settle(); }
-    if (this.#unwritten.has(`${kind}:${pubkey}`)) throw new FollowRefused(NO_STORAGE);
+    if (this.#unwritten.has(key)) { this.#flush(kind, pubkey); await this.settle(); }
+    if (this.#unwritten.has(key)) throw new FollowRefused(NO_STORAGE);
+    const change = this.#unsettled.get(key);
+    if (change) {
+      try { await this.#update(kind, pubkey, (k) => ({ next: change(k), done: null })); } catch { throw new FollowRefused(NO_STORAGE); }
+      this.#unsettled.delete(key);
+    }
     try { return this.known(kind, pubkey); } catch { throw new FollowRefused(NO_STORAGE); }
+  }
+
+  /** Change K; if storage doesn't take it (or can't say it did), it is kept here, unsettled (see #unsettled). False then. */
+  async #settleK(pubkey: string, change: (k: Known | null) => Known | null, otherwise: Known): Promise<boolean> {
+    let kept = true;
+    try {
+      await this.#update(FOLLOW_LIST_KIND, pubkey, (k) => ({ next: change(k), done: null }));
+    } catch {
+      this.#unsettled.set(`${FOLLOW_LIST_KIND}:${pubkey}`, change);
+      kept = false;
+    }
+    // The row shows K as this window now takes it (even when storage already had it); storage
+    // that can't be read at all: what this change meant K to be (`otherwise`).
+    let k: Known | null;
+    try { k = this.known(FOLLOW_LIST_KIND, pubkey); } catch { k = otherwise; }
+    if (k) this.#host.knownChanged(pubkey, k);
+    return kept;
   }
 
   #account(pairing: string | null): Paired {
@@ -334,9 +369,24 @@ export class FollowEditor {
     } finally { stop.done(); }
   }
 
+  /**
+   * This TV's clock is trusted, but not when it is an hour or more ahead: one checked note from
+   * someone else, dated within the last hour by this clock, says it isn't. Already seen this
+   * session (anything checked: streams, chat), no question is asked.
+   */
+  async #clockChecked(pubkey: string, signal: AbortSignal): Promise<void> {
+    const since = this.#host.now() - 3600;
+    if (this.#host.newestEventAt() >= since) return;
+    const { events } = await this.#host.reader.query(this.#host.relays(), [{ kinds: [1], since, limit: 3 }], { signal, maxEventsPerRelay: 3, maxChars: 300_000 })
+      .catch(() => ({ events: [] as Event[] }));
+    if (signal.aborted) throw new FollowCancelled('Cancelled');
+    if (!events.some((e) => e.kind === 1 && e.pubkey !== pubkey && e.created_at >= since && this.#host.verify(e))) throw new FollowRefused(CLOCK_UNCHECKED);
+  }
+
   async #commitHeld(plan: FollowPlan, account: Paired, signal: AbortSignal): Promise<FollowDone> {
     const pk = account.pubkey;
     const { pubkey: who, action } = plan;
+    const done: FollowDone = action === 'follow' ? 'followed' : 'unfollowed';
     const stillHere = () => !signal.aborted && !!this.#host.accountFor(plan.pairing);
     const first = await this.#read(account, signal);
     if (!stillHere()) throw new FollowCancelled('Signed-in account changed');
@@ -344,17 +394,27 @@ export class FollowEditor {
     if (!coversRelays(first.readFrom, plan.readFrom)) throw new FollowRefused(RELAYS_CHANGED);
     // G, with K as it is now (another window may have moved it), and the relay list unchanged.
     const kNow = (): Known | null => { try { return this.known(FOLLOW_LIST_KIND, pk); } catch { return null; } };
-    const relaysNow = (): boolean => { try { return (this.known(RELAY_LIST_KIND, pk)?.list.id ?? null) === first.relayListId; } catch { return false; } };
+    const relayListNow = (): string | null | undefined => { try { return this.known(RELAY_LIST_KIND, pk)?.list.id ?? null; } catch { return undefined; } };
+    const relaysNow = (): boolean => relayListNow() === first.relayListId;
     const tags = changedTags(first.known.list, who, action);
     let event: VerifiedEvent, parent: Event;
     if (!tags) {
       // Already in K: only this TV's own unconfirmed change is sent again, from its own parent.
-      if (!resendable(first.known, who)) throw new FollowRefused(NOTHING_TO_CHANGE);
+      if (!resendable(first.known, who)) {
+        if (plan.resend) return 'saved'; // confirmed since it was asked about
+        throw new FollowRefused(NOTHING_TO_CHANGE);
+      }
       event = first.known.list as VerifiedEvent;
       parent = first.known.parent!;
+      // Dated too far ahead (this TV's clock was, when it was made): never sent again; K goes back.
+      if (event.created_at > this.#host.now() + MAX_AHEAD_S) {
+        await this.#settleK(pk, (k) => settleKnown(k, event, 'gone'), first.known.prev ?? first.known);
+        throw new FollowRefused(FUTURE_DATED);
+      }
     } else {
       parent = first.known.list;
       const template = this.#template(parent, tags, pk);
+      await this.#clockChecked(pk, signal);
       if (!mayGo(kNow(), template, parent, who, action) || !relaysNow()) throw new FollowRefused(CHANGED_MEANWHILE);
       try {
         event = await this.#host.signOnPhone(template, plan.pairing, signal);
@@ -372,16 +432,23 @@ export class FollowEditor {
     });
     if (!coversRelays(again.readFrom, first.readFrom) || again.relayListId !== first.relayListId) throw new FollowRefused(RELAYS_CHANGED);
     if (!stillHere()) throw new FollowCancelled('Signed-in account changed');
-    // I2, with G: a new change becomes K (kept, read back) before anything is sent, only if K is still its parent.
+    // I2, with G: a new change becomes K (kept, read back) before anything is sent, only if K is
+    // still its parent and the relay list the one read.
     if (tags) {
+      const adopt = (k: Known | null): Known | null => {
+        if (k?.list.id === event.id) return null; // already (a write that wasn't read back, tried again)
+        if (relayListNow() !== first.relayListId) throw new FollowRefused(RELAYS_CHANGED);
+        if (!mayGo(k, event, parent, who, action)) throw new FollowRefused(CHANGED_MEANWHILE);
+        return adoptKnown(k, event, parent);
+      };
       try {
-        await this.#update(FOLLOW_LIST_KIND, pk, (k) => {
-          if (!mayGo(k, event, parent, who, action)) throw new FollowRefused(CHANGED_MEANWHILE);
-          return { next: adoptKnown(k, event, parent), done: null };
-        });
+        await this.#update(FOLLOW_LIST_KIND, pk, (k) => ({ next: adopt(k), done: null }));
       } catch (e) {
         if (e instanceof FollowRefused) throw e;
-        throw new FollowRefused(NO_STORAGE);
+        if (!(e instanceof StorageUnsure)) throw new FollowRefused(NO_STORAGE);
+        // Written but not read back: it may be K now. Taken as K (this window), never sent; the next change waits for storage.
+        await this.#settleK(pk, (k) => { try { return adopt(k); } catch { return null; } }, adoptKnown(first.known, event, parent));
+        throw new FollowRefused(MAYBE_SAVED);
       }
     }
     // G and the account, right before each send.
@@ -398,10 +465,14 @@ export class FollowEditor {
     const rejected = !result.ok.length && result.sent.length > 0 && result.sent.every((r) => refused.has(normalizeURL(r)));
     const gone = rejected || !result.sent.length;
     const stillGo = go();
-    // Settle K: confirmed by an OK; a new change that certainly never reached a relay is undone.
-    if (result.ok.length || (gone && tags)) {
-      await this.#update(FOLLOW_LIST_KIND, pk, (k) => ({ next: settleKnown(k, event, result.ok.length ? 'ok' : 'gone'), done: null })).catch(() => undefined);
-    }
+    // Settle K: confirmed by an OK; a new change that certainly never reached a relay is undone
+    // (unless a relay has confirmed it meanwhile). Storage that won't take it: unsettled.
+    let kept = true;
+    if (result.ok.length) kept = await this.#settleK(pk, (k) => settleKnown(k, event, 'ok'), { ...first.known, list: event, parent, confirmed: true, conflict: null });
+    else if (gone && tags) kept = await this.#settleK(pk, (k) => settleKnown(k, event, 'gone'), first.known);
+    const after = kNow();
+    const confirmed = result.ok.length > 0 || (after?.list.id === event.id && after.confirmed);
+    if (!kept && !confirmed) throw new FollowRefused(MAYBE_SAVED);
     if (!stillGo) {
       if (result.sent.length && !rejected) throw new FollowRefused(CHANGED_WHILE_SENDING);
       throw new FollowRefused(relaysNow() ? CHANGED_MEANWHILE : RELAYS_CHANGED);
@@ -410,8 +481,7 @@ export class FollowEditor {
       if (result.sent.length && !rejected) throw new FollowRefused(MAYBE_SAVED);
       throw new FollowCancelled('Signed-in account changed');
     }
-    if (!result.ok.length) throw new FollowRefused(rejected ? REJECTED : result.sent.length ? MAYBE_SAVED : NOT_SENT);
-    return action === 'follow' ? 'followed' : 'unfollowed';
+    if (!confirmed) throw new FollowRefused(rejected ? REJECTED : result.sent.length ? MAYBE_SAVED : NOT_SENT);
+    return done;
   }
 }
-
