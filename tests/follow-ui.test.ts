@@ -8,7 +8,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
-import { ACCOUNT_KEY, PHONE_SILENT, PhoneSilent } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, loadAccounts, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts } from '../src/lib/nostr/account.ts';
+import { switchTo } from '../src/ui/accounts.ts';
 import type { Screen } from '../src/lib/nav/router.svelte.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
@@ -269,6 +270,33 @@ describe('the Follow button', () => {
     click(buttonNamed('Follow'));
     await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
     expect(app.accounts[0]!.silent).toBe(false);
+  });
+
+  it('GPT (f): Follow at the phone; Sign out of C waits its turn, then B is chosen, then A again: C goes, A (the last chosen) is active, and the Follow was sent once', async () => {
+    await start();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+    const b = { pubkey: other.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null, usedAt: 2, silent: false };
+    const c = { pubkey: service.pk, pairedAt: 3, session: { ...SESSION, clientSecret: 'e'.repeat(64) }, approvedAt: null, usedAt: 3, silent: false };
+    saveAccounts(storage, [...loadAccounts(storage), b, c]);
+    app.reconcileAccount();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    const outC = app.forgetAccount(pairingId(c), app.pairing, app.accountsRev()); // waits for the Follow
+    const toB = switchTo(other.pk);
+    const toA = switchTo(me.pk); // A is still shown as active: asked all the same
+    await new Promise((r) => setTimeout(r, 10));
+    answer();
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(await outC).toBe('signed-out');
+    await toB;
+    await toA;
+    expect(app.account?.pubkey).toBe(me.pk);
+    expect(loadAccounts(storage).map((x) => x.pubkey)).toEqual([me.pk, other.pk]);
+    expect(sent).toHaveLength(1);
   });
 
   it('GPT and Fable: once confirmed, a failure after leaving the player is still said', async () => {

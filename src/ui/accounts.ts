@@ -2,17 +2,23 @@
  * The account menu's actions (as in Sofa Podcasts and Sofa Market): switch to a paired account,
  * add one, pair one again, and sign out of one (asked first).
  */
-import { app, sayHowSignOutWent, SWITCH_FAILED } from '../lib/app.svelte.ts';
+import { app, sayHowSignOutWent, SLOW_ACCOUNT_MS, SWITCH_FAILED } from '../lib/app.svelte.ts';
 import { displayName } from '../lib/live/profiles.ts';
 import { pairingId, type Account } from '../lib/nostr/account.ts';
 
 export const nameOf = (pubkey: string): string => displayName(pubkey, app.profiles.get(pubkey));
 
-/** Switch to a paired account at once (no phone needed). The menu closes first. */
+/**
+ * Switch to a paired account (no phone needed). The menu closes first. Always asked of the app,
+ * even for the account shown as active: a switch of ours still waiting its turn may change that,
+ * and the last one chosen must win. Already active by its turn: nothing is said.
+ */
 export async function switchTo(pubkey: string): Promise<void> {
-  if (app.account?.pubkey === pubkey) { app.router.closeDialog(); return; }
   app.router.closeDialog();
-  const result = await app.switchTo(pubkey);
+  const slow = setTimeout(() => app.toast('Switching…'), SLOW_ACCOUNT_MS); // waiting its turn
+  let result: Awaited<ReturnType<typeof app.switchTo>>;
+  try { result = await app.switchTo(pubkey); } finally { clearTimeout(slow); }
+  if (result === 'already') return;
   if (result === 'switched') app.toast(`Signed in as ${nameOf(pubkey)}`, 'ok');
   else if (result === 'gone') app.toast('That account isn’t on this TV any more', 'error');
   else app.toast(SWITCH_FAILED, 'error');

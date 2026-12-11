@@ -79,8 +79,9 @@ only. Nothing is posted, zapped or reacted to from the TV.
   counted: it changes no pairing.) A request refused like this stops nothing: a Follow under way
   goes on. One window's requests are taken one at a time (a sign-out waiting for a Follow to
   finish, then another asked meanwhile), each checked only once the one before is done. Add account and Pair again also close (and their code is cancelled) at the first
-  change they see; Try again counts from then. A sign-out that has to wait for a
-  follow change to finish says "Signing out…" meanwhile. Settings → **Accounts** opens the same
+  change they see; Try again counts from then. A sign-out or switch that has to wait
+  its turn (a follow change finishing, or another of yours) says "Signing out…" or "Switching…"
+  meanwhile, and the last account you chose is the one signed in. Settings → **Accounts** opens the same
   menu.
 - **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
   you removed Sofa from your signer), it says "Your phone didn't answer. If you removed Sofa

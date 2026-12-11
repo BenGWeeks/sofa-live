@@ -36,7 +36,7 @@ vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
   };
 });
 
-import { ACCOUNTS_FULL, resetApp, SLOW_SIGN_OUT_MS, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNTS_FULL, resetApp, SLOW_ACCOUNT_MS, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, ACCOUNTS_KEY, ACCOUNTS_REV_KEY, bumpAccountsRev, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
@@ -293,7 +293,7 @@ describe('the account menu', () => {
       click($('account-sign-out-1'));
       await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
       click(buttonNamed('Sign out'));
-      await vi.advanceTimersByTimeAsync(SLOW_SIGN_OUT_MS + 10);
+      await vi.advanceTimersByTimeAsync(SLOW_ACCOUNT_MS + 10);
       expect(toasts()).toContain('Signing out…');
       expect(toasts()).not.toContain('Signed out of Bob');
       release();
@@ -304,6 +304,41 @@ describe('the account menu', () => {
     }
   });
 
+  it('a switch waiting its turn (the active account’s follow change holds the lock): “Switching…”, then done; at once: no “Switching…”', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+      let release!: () => void;
+      const held = locks.request(`sofa-live-follow:${alice.pk}`, () => new Promise<void>((r) => { release = r; }));
+      await openMenu();
+      click($('account-1'));
+      await vi.advanceTimersByTimeAsync(SLOW_ACCOUNT_MS + 10);
+      expect(toasts()).toContain('Switching…');
+      expect(app.account?.pubkey).toBe(alice.pk);
+      release();
+      await held;
+      await vi.waitFor(() => expect(toasts()).toContain('Signed in as Bob'));
+    } finally {
+      vi.useRealTimers();
+    }
+    app.toasts.splice(0);
+    await openMenu();
+    click($('account-0'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed in as Alice'));
+    await new Promise((r) => setTimeout(r, SLOW_ACCOUNT_MS + 20));
+    expect(toasts()).not.toContain('Switching…');
+  });
+
+  it('choosing the account already active (nothing waiting): the menu just closes, nothing said', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    click($('account-0'));
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, SLOW_ACCOUNT_MS + 20));
+    expect(toasts()).toEqual([]);
+    expect(app.account?.pubkey).toBe(alice.pk);
+  });
+
   it('a sign-out with nothing to wait for says only that it is done', async () => {
     await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
     await openMenu();
@@ -311,7 +346,7 @@ describe('the account menu', () => {
     await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
     click(buttonNamed('Sign out'));
     await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
-    await new Promise((r) => setTimeout(r, SLOW_SIGN_OUT_MS + 20));
+    await new Promise((r) => setTimeout(r, SLOW_ACCOUNT_MS + 20));
     expect(toasts()).not.toContain('Signing out…');
   });
 

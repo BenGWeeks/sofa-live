@@ -159,7 +159,7 @@ describe('add, switch and sign out', () => {
     tv.phone.mode = 'wait';
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
-    expect(await tv.app.switchTo(a.pk)).toBe('switched');
+    expect(await tv.app.switchTo(a.pk)).toBe('already');
     let settled = false;
     void pending.then(() => { settled = true; }, () => { settled = true; });
     await new Promise((r) => setTimeout(r, 10));

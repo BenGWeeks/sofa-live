@@ -101,14 +101,14 @@ export const SWITCH_FAILED = 'Couldn’t switch: this TV couldn’t save it. Try
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
-/** A sign-out not done by then is waiting for a follow change: "Signing out…" is said. */
-export const SLOW_SIGN_OUT_MS = 250;
+/** A sign-out or switch not done by then is waiting its turn (a follow change, or one of ours): "Signing out…" or "Switching…" is said. */
+export const SLOW_ACCOUNT_MS = 250;
 
 /** The toast for a sign-out, however it went. */
 export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>, name?: string): Promise<void> {
   let result: SignOutResult;
   // Waiting its turn (a follow change under way finishes first): said, so the remote isn't pressed again.
-  const slow = setTimeout(() => app.toast('Signing out…'), SLOW_SIGN_OUT_MS);
+  const slow = setTimeout(() => app.toast('Signing out…'), SLOW_ACCOUNT_MS);
   try { result = await going; } catch { result = 'not-forgotten'; } finally { clearTimeout(slow); }
   if (result === 'signed-out') app.toast(name ? `Signed out of ${name}` : 'Signed out');
   else if (result === 'changed') app.toast('Signed-in account changed', 'error');
@@ -471,17 +471,17 @@ export class LiveApp {
 
   /**
    * Switch to another paired account, with no phone needed: as signing out of the active one and
-   * in as them, without forgetting anyone (the same lock, stops and checks as those). 'gone':
+   * in as them, without forgetting anyone (the same lock, stops and checks as those). 'already': it was the active one by its turn (nothing done). 'gone':
    * not paired by now (signed out of in another window); 'not-saved': storage wouldn't take it,
    * and nothing changed.
    */
-  async switchTo(pubkey: string): Promise<'switched' | 'gone' | 'not-saved'> {
+  async switchTo(pubkey: string): Promise<'switched' | 'already' | 'gone' | 'not-saved'> {
     this.reconcileAccount();
     // Already the active one (when its turn comes): 'switched', with nothing stopped (the dry run).
-    const done = await this.#changeAccounts<'gone' | 'switched'>((active, list) => {
+    const done = await this.#changeAccounts<'gone' | 'already'>((active, list) => {
       const to = list.find((a) => a.pubkey === pubkey);
       if (!to) return 'gone' as const;
-      if (active?.pubkey === pubkey) return 'switched' as const;
+      if (active?.pubkey === pubkey) return 'already' as const; // the active one when its turn came
       const entry: PairedAccount = { ...to, usedAt: this.#nextUse(list) };
       return { list: list.map((a) => (a === to ? entry : a)), active: accountOf(entry) };
     });
