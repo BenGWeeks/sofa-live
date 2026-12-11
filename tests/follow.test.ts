@@ -14,11 +14,11 @@ import { bytesToHex } from 'nostr-tools/utils';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE,
   NOT_IN_FULL, NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
-  adoptKnown, changedTags, coversRelays, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
+  adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
   SIGN_MAX_BYTES, StorageBroken, unconfirmed, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
 import { ACCOUNT_KEY, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
@@ -1699,6 +1699,60 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect(fixed.sent).toHaveLength(0);
     expect(await change(fixed, D.pk, 'follow')).toBe('followed');
     expect(pks(fixed.asked[0]!.tags)).toEqual([A.pk, D.pk]);
+  });
+
+  /** [A] on every relay; Follow each of `who` in turn, each sent with no OK. */
+  async function waitingChanges(who: { pk: string }[], now = NOW) {
+    const t = tv({ now });
+    t.relays.notes = [note(now - 60)];
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    for (const p of who) await expect(change(t, p.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    return t;
+  }
+  const NINE = Array.from({ length: 9 }, () => person());
+
+  it('GPT: eight changes waiting for a relay: a ninth is refused before the phone (nothing trimmed, nothing sent), and a list crossing the first still counts', async () => {
+    expect(MAX_CHAIN).toBe(8);
+    const t = await waitingChanges(NINE.slice(0, 8));
+    expect(waiting(t.known())).toBe(8);
+    await expect(t.app.prepareFollow(NINE[8]!.pk, 'follow', t.app.pairing)).rejects.toThrow(TOO_MANY_WAITING);
+    expect(t.asked).toHaveLength(8);
+    expect(t.sent).toHaveLength(8);
+    t.relays.startup = [follows([A, D], NOW - 50)]; // crosses the first change
+    await t.app.loadAccountData();
+    await expect(t.app.prepareFollow(NINE[7]!.pk, 'follow', t.app.pairing)).rejects.toThrow(CONFLICT);
+    expect(t.sent).toHaveLength(8);
+    expect(t.known()!.conflict!.tags).toEqual([['p', A.pk], ['p', D.pk]]); // D kept, as the conflict to settle
+  });
+
+  it('GPT: eight changes made while the clock was fast: sent again with the clock right, all eight go back, to [A]; then Follow works', async () => {
+    const t = await waitingChanges(NINE.slice(0, 8), NOW + 7200);
+    const fixed = tv({ store: t.store, net: t.relays });
+    t.relays.notes = [note()];
+    await fixed.app.start();
+    for (const p of NINE.slice(0, 8).reverse()) {
+      const plan = await fixed.app.prepareFollow(p.pk, 'follow', fixed.app.pairing);
+      expect(plan.resend).toBe(true);
+      await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
+    }
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    expect(fixed.sent).toHaveLength(0);
+    expect(await change(fixed, D.pk, 'follow')).toBe('followed');
+    expect(pks(fixed.asked[0]!.tags)).toEqual([A.pk, D.pk]);
+  });
+
+  it('a confirmed change cuts the chain: nothing under it is kept, so waiting changes start again from it', async () => {
+    const t = await waitingChanges(NINE.slice(0, 3));
+    t.relays.startup = [t.sent[1]!.event]; // a relay has the second
+    await t.app.loadAccountData();
+    expect(waiting(t.known())).toBe(1);
+    t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    await expect(change(t, NINE[3]!.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    let depth = 0;
+    for (let p = t.known(); p; p = p.prev) depth++;
+    expect(depth).toBe(3); // the fourth, the third, and the second (confirmed): nothing under it
   });
 
   it('GPT: the clock check counts nothing dated more than 10 minutes ahead (a note dated tomorrow, or a stream), and nothing by whoever is signed in now, even if seen before they signed in', async () => {

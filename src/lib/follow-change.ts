@@ -26,7 +26,7 @@
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { normalizeURL } from 'nostr-tools/utils';
 import {
-  adoptKnown, changedTags, coversRelays, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
+  adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
   settleKnown, StorageUnsure, unconfirmed, uniqueRelays, writeRelays, type FollowAction, type Known,
 } from './live/follow-edit.ts';
 import { followFilter } from './live/follows.ts';
@@ -52,6 +52,7 @@ export const CHANGED_BEFORE = 'Your follow list changed since it was read, so no
 export const CHANGED_MEANWHILE = 'Your follow list changed while this was under way, so nothing was sent. Try again';
 export const CHANGED_WHILE_SENDING = 'Your follow list changed while this was being sent: check it in another app before trying again';
 export const CONFLICT = 'Your follow list was changed in another app while a change from this TV was unconfirmed, so nothing was changed. Make any follow change in another app, then try again';
+export const TOO_MANY_WAITING = 'Your last few changes haven’t been confirmed by any relay yet, so nothing was changed. Try again in a minute';
 export const CLOCK_UNCHECKED = 'Couldn’t check this TV’s clock against the relays, so nothing was changed. Check the TV’s date and time, then try again';
 export const RELAYS_CHANGED = 'Your relays changed while this was under way, so nothing was sent. Try again';
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
@@ -337,9 +338,14 @@ export class FollowEditor {
       if (stop.signal.aborted || !this.#host.accountFor(pairing)) throw new FollowCancelled('Signed-in account changed');
       const base = known.list;
       const tags = changedTags(base, pubkey, action);
-      if (tags) this.#template(base, tags, account.pubkey);
+      if (tags) { this.#template(base, tags, account.pubkey); this.#notTooMany(known); }
       return { pubkey, action, pairing, base, tags, resend: !tags && resendable(known, pubkey), count: followCount(base), readFrom };
     } finally { stop.done(); }
+  }
+
+  /** A new change on K: refused if MAX_CHAIN of this TV's changes are already waiting for a relay to confirm them. */
+  #notTooMany(k: Known): void {
+    if (waiting(k) >= MAX_CHAIN) throw new FollowRefused(TOO_MANY_WAITING);
   }
 
   /** The list to sign: K with the change, dated max(now, K + 1); refused if too big or too far ahead. */
@@ -441,6 +447,7 @@ export class FollowEditor {
         if (k?.list.id === event.id) return null; // already (a write that wasn't read back, tried again)
         if (relayListNow() !== first.relayListId) throw new FollowRefused(RELAYS_CHANGED);
         if (!mayGo(k, event, parent, who, action)) throw new FollowRefused(CHANGED_MEANWHILE);
+        if (waiting(k) >= MAX_CHAIN) throw new FollowRefused(TOO_MANY_WAITING);
         return adoptKnown(k, event, parent);
       };
       try {

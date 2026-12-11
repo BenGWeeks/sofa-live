@@ -201,8 +201,9 @@ nothing until a newer list settles it ("Make any follow change in another app, t
 again"), or a relay is seen to hold this TV's change (then the relays keep it, and the other is
 already lost). Nothing is sent from this TV meanwhile, not even the unconfirmed change. The
 same holds for a second unconfirmed change on top of a first: a list crossing the first counts,
-until a relay is seen to hold the first. Up to 8 unconfirmed changes in a row can each be gone
-back from; a ninth, never sent, can't (it stays, and is sent again with the next Follow).
+until a relay is seen to hold the first. At most 8 of this TV's changes can wait unconfirmed in
+a row, each of which can be gone back from; a ninth is refused ("Your last few changes haven't
+been confirmed by any relay yet") until a relay confirms one.
 
 Sign-out, and signing in as someone else, take the same lock first: in any window, a change
 under way is told to stop, and the sign-out waits until it has (or has finished sending); a

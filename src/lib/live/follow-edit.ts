@@ -178,7 +178,7 @@ export interface Known {
   prev: Known | null;
 }
 
-/** The most `prev`s kept below K (unconfirmed changes in a row, and the list under them): deeper ones can't be gone back to. */
+/** The most unconfirmed changes of this TV's that may be in a row (each with its `prev`): more, and nothing more is changed until relays confirm some. */
 export const MAX_CHAIN = 8;
 
 /** Storage that couldn't be read (or holds something unreadable, or won't take a write): an error, never "nothing". */
@@ -254,12 +254,19 @@ export function observeKnown(k: Known | null, e: Event): Known | null {
   return next === k ? null : next;
 }
 
-/** `k`, keeping at most `depth` more `prev`s under it. */
-const trimmed = (k: Known, depth: number): Known => ({ ...k, prev: k.prev && depth > 0 ? trimmed(k.prev, depth - 1) : null });
+/** How many of this TV's unconfirmed changes are in a row at the top of K. */
+export function waiting(k: Known | null): number {
+  let n = 0;
+  for (let p = k; p && unconfirmed(p); p = p.prev) n++;
+  return n;
+}
 
-/** K once this TV's own change `event` (made from `parent`, K) is to be sent. */
+/** `k` as a `prev`: down to (and including) the first list that is not an unconfirmed change; nothing under that is ever gone back to. */
+const asPrev = (k: Known): Known => ({ ...k, prev: unconfirmed(k) && k.prev ? asPrev(k.prev) : null });
+
+/** K once this TV's own change `event` (made from `parent`, K) is to be sent. Never more than MAX_CHAIN in a row (see waiting). */
 export function adoptKnown(k: Known | null, event: Event, parent: Event): Known {
-  return { list: event, parent, confirmed: false, conflict: null, prev: k ? trimmed(k, MAX_CHAIN - 2) : null };
+  return { list: event, parent, confirmed: false, conflict: null, prev: k ? asPrev(k) : null };
 }
 
 /**
