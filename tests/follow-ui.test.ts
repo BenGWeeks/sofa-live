@@ -23,6 +23,8 @@ let component: Record<string, unknown> | null = null;
 let store: Map<string, string>;
 const signed: EventTemplate[] = [];
 const sent: unknown[] = [];
+/** Set to hold the phone until a test lets it answer. */
+let phoneHold: Promise<void> | null = null;
 
 async function start({ signedIn = true } = {}) {
   store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
@@ -36,8 +38,8 @@ async function start({ signedIn = true } = {}) {
   app = resetApp({
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
     now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
-    phone: async (_account, template) => { signed.push(structuredClone(template)); return finalizeEvent(structuredClone(template), me.sk); },
-    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [] }; },
+    phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; return finalizeEvent(structuredClone(template), me.sk); },
+    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [], sent: relays }; },
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());
@@ -48,6 +50,11 @@ const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key=
 const click = (el: Element | null) => { expect(el, 'button').toBeTruthy(); (el as HTMLElement).click(); flushSync(); };
 const buttonNamed = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === text) ?? null;
 const dialogText = () => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.textContent ?? '';
+/** Follow pressed: the list is read first, then the question. */
+async function ask(title: string) {
+  click($('follow'));
+  await vi.waitFor(() => expect(dialogText()).toContain(title));
+}
 const toasts = () => app.toasts.map((t) => t.text);
 
 async function openPlayer(key: string) {
@@ -64,7 +71,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.pause = () => undefined;
   HTMLMediaElement.prototype.load = () => undefined;
   history.replaceState(null, '');
-  signed.length = 0; sent.length = 0;
+  signed.length = 0; sent.length = 0; phoneHold = null;
 });
 
 afterEach(() => {
@@ -80,10 +87,12 @@ describe('the Follow button', () => {
     await start();
     await openPlayer(`${host.pk}:a`);
     expect($('follow')!.textContent!.trim()).toBe('Follow');
-    click($('follow'));
-    expect(dialogText()).toContain('Follow Goat Farmer?');
+    await ask('Follow Goat Farmer?');
     expect(dialogText()).toContain('This updates your public Nostr follow list.');
+    // What was read, so a wrong list would show.
+    expect(dialogText()).toContain('Your list: 1 person, last changed 16 minutes ago.');
     expect(dialogText()).toContain('Follow lists on Nostr are public');
+    expect(signed).toHaveLength(0);
     click(buttonNamed('Follow'));
     await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
     expect(signed).toHaveLength(1);
@@ -94,8 +103,8 @@ describe('the Follow button', () => {
     // Told once: the next question is the short one.
     expect(store.get(FOLLOW_EXPLAINED_KEY)).toBe('1');
     reader.events.push(finalizeEvent({ kind: 3, created_at: NOW + 1, tags: [['p', friend.pk], ['p', host.pk]], content: '' }, me.sk));
-    click($('follow'));
-    expect(dialogText()).toContain('Unfollow Goat Farmer?');
+    await ask('Unfollow Goat Farmer?');
+    expect(dialogText()).toContain('Your list: 2 people');
     expect(dialogText()).toContain('This updates your public Nostr follow list.');
     expect(dialogText()).not.toContain('Follow lists on Nostr are public');
   });
@@ -103,12 +112,11 @@ describe('the Follow button', () => {
   it('Cancel changes nothing, and asks nothing of the phone', async () => {
     await start();
     await openPlayer(`${host.pk}:a`);
-    click($('follow'));
+    await ask('Follow Goat Farmer?');
     click(buttonNamed('Cancel'));
     await new Promise((r) => setTimeout(r, 10));
     expect(signed).toHaveLength(0);
     expect(sent).toHaveLength(0);
-    expect(reader.queries.filter((q) => q.some((f) => f.kinds?.includes(3)))).toHaveLength(1); // the sign-in read only
   });
 
   it('only for a proven host: a stream naming the host without a proof has no Follow', async () => {
@@ -126,8 +134,7 @@ describe('the Follow button', () => {
   it('another account while asking: the question closes, and nothing is signed or sent', async () => {
     await start();
     await openPlayer(`${host.pk}:a`);
-    click($('follow'));
-    expect(dialogText()).toContain('Follow Goat Farmer?');
+    await ask('Follow Goat Farmer?');
     store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: other.pk, pairedAt: 2, session: { ...SESSION, clientSecret: 'd'.repeat(64) }, approvedAt: null }));
     window.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(dialogText()).not.toContain('Follow Goat Farmer?'));
@@ -141,9 +148,70 @@ describe('the Follow button', () => {
     reader.events = reader.events.filter((e) => e.kind !== 3);
     await openPlayer(`${host.pk}:a`);
     click($('follow'));
-    click(buttonNamed('Follow'));
     await vi.waitFor(() => expect(toasts()).toContain('Couldn’t load your follow list, so nothing was changed'));
+    expect(dialogText()).not.toContain('Follow Goat Farmer?'); // never asked
     expect(signed).toHaveLength(0);
     expect(sent).toHaveLength(0);
+  });
+
+  it('already following (by the list just read): says so, asks nothing', async () => {
+    await start();
+    reader.events.push(finalizeEvent({ kind: 3, created_at: NOW - 10, tags: [['p', friend.pk], ['p', host.pk.toUpperCase()]], content: '' }, me.sk));
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('You already follow Goat Farmer'));
+    flushSync();
+    expect($('follow')!.textContent!.trim()).toBe('Unfollow');
+    expect(signed).toHaveLength(0);
+  });
+
+  it('while busy the button keeps the remote’s focus (aria-disabled, not disabled)', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    expect($('follow')!.getAttribute('aria-disabled')).toBe('true');
+    expect($('follow')!.disabled).toBe(false);
+    // Pressed again while busy: nothing more is started.
+    const reads = reader.queries.length;
+    click($('follow'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reader.queries.length).toBe(reads);
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await vi.waitFor(() => expect(dialogText()).toContain('Follow Goat Farmer?'));
+    expect($('follow')!.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('signed out while the phone is asked: stopped, nothing sent, and nothing said for the old account', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    store.delete(ACCOUNT_KEY);
+    window.dispatchEvent(new Event('focus'));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(0);
+    expect(toasts().filter((t) => /nothing was changed|Following|didn’t sign/.test(t))).toEqual([]);
+  });
+
+  it('leaving the player after confirming still finishes the change', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    app.router.back();
+    flushSync();
+    answer();
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(sent).toHaveLength(1);
   });
 });

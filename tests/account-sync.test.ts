@@ -54,7 +54,7 @@ function windowOf(store: ReturnType<typeof shared>) {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
       answer = () => resolve(finalizeEvent(template, me.sk));
     }),
-    publish: async () => ({ ok: [], failed: [] }),
+    publish: async () => ({ ok: [], failed: [], sent: [] }),
   });
   apps.push(app);
   return { app, asked, answer: () => answer?.() };

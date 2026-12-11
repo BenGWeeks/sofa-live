@@ -45,12 +45,12 @@ describe('follow list (kind 3)', () => {
     expect(followFilter(alice.pk)).toEqual([{ kinds: [3], authors: [alice.pk], limit: 2 }]);
   });
 
-  it('ignores forged lists, other people’s, and tags that are not keys', () => {
+  it('ignores forged lists, other people’s, and tags that are not keys (a key in upper case is still that key)', () => {
     const real = followsEvent(alice, [bob.pk], NOW - 500);
     const fake = forged(followsEvent(alice, [bob.pk], NOW - 10), { tags: [['p', 'e'.repeat(64)]] });
     expect([...parseFollows([real, fake], alice.pk, NOW, signedEvent)!]).toEqual([bob.pk]);
     expect(parseFollows([followsEvent(bob, [alice.pk])], alice.pk, NOW, signedEvent)).toBeNull();
-    expect([...parseFollows([followsEvent(alice, ['nope', bob.pk.toUpperCase()])], alice.pk, NOW, signedEvent)!]).toEqual([]);
+    expect([...parseFollows([followsEvent(alice, ['nope', bob.pk.toUpperCase()])], alice.pk, NOW, signedEvent)!]).toEqual([bob.pk]);
   });
 
   it('caps a huge list', () => {

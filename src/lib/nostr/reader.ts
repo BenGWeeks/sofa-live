@@ -16,6 +16,8 @@ export const MAX_EVENTS_PER_RELAY = 300;
 export const MAX_RECEIVED_CHARS = 3_000_000;
 /** One relay message longer than this is dropped unparsed. */
 export const MAX_MESSAGE_CHARS = 64_000;
+/** The most tags one event may have. */
+export const MAX_TAGS = 2000;
 /** How long a question waits for the relays. */
 export const QUERY_WAIT_MS = 6000;
 /** A message of any kind costs at least this much of the character budget. */
@@ -29,6 +31,10 @@ export interface QueryOptions {
   signal?: AbortSignal;
   maxEventsPerRelay?: number;
   maxChars?: number;
+  /** One message longer than this is dropped unparsed (default MAX_MESSAGE_CHARS). */
+  maxMessageChars?: number;
+  /** An event with more tags than this is dropped (default MAX_TAGS). */
+  maxTags?: number;
 }
 
 export interface QueryResult {
@@ -36,6 +42,10 @@ export interface QueryResult {
   events: Event[];
   /** At least one relay finished the question (its EOSE, or its event budget). */
   complete: boolean;
+  /** Relays that said they had sent everything (a real EOSE: not a budget cut or the time limit). */
+  eose: number;
+  /** Messages for this question that were dropped: too big, not JSON, not text, or not an event within the caps. */
+  dropped: number;
 }
 
 export interface RelayReader {
@@ -62,11 +72,11 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
 
 /** An object with an event's fields, of the right types (nothing checked beyond that). */
-export function eventShaped(e: unknown): e is Event {
+export function eventShaped(e: unknown, maxTags = MAX_TAGS): e is Event {
   const v = e as Event;
   return !!v && typeof v === 'object' && typeof v.id === 'string' && HEX64.test(v.id) && typeof v.pubkey === 'string' && HEX64.test(v.pubkey)
     && typeof v.sig === 'string' && HEX128.test(v.sig) && Number.isSafeInteger(v.kind) && Number.isSafeInteger(v.created_at)
-    && typeof v.content === 'string' && Array.isArray(v.tags) && v.tags.length <= 2000
+    && typeof v.content === 'string' && Array.isArray(v.tags) && v.tags.length <= maxTags
     && v.tags.every((t) => Array.isArray(t) && t.length <= 20 && t.every((x) => typeof x === 'string'));
 }
 
@@ -89,11 +99,14 @@ function shut(ws: WebSocket, sub: string): void {
   } catch { /* already closed */ }
 }
 
-/** Parse one relay message within the budgets: the [type, sub, payload] array, or null. */
-function readMessage(data: unknown, sub: string): unknown[] | null {
-  if (typeof data !== 'string' || data.length > MAX_MESSAGE_CHARS) return null;
+/**
+ * Parse one relay message within the budgets: the [type, sub, payload] array; null if it is for
+ * another question; 'dropped' if it couldn't be read (too big, or not JSON).
+ */
+function readMessage(data: unknown, sub: string, maxChars = MAX_MESSAGE_CHARS): unknown[] | null | 'dropped' {
+  if (typeof data !== 'string' || data.length > maxChars) return 'dropped';
   let msg: unknown;
-  try { msg = JSON.parse(data); } catch { return null; }
+  try { msg = JSON.parse(data); } catch { return 'dropped'; }
   return Array.isArray(msg) && msg[1] === sub ? msg : null;
 }
 
@@ -113,7 +126,7 @@ export class SocketReader implements RelayReader {
     this.#WS = WS;
   }
 
-  query(relays: string[], filters: Filter[], { maxWaitMs = QUERY_WAIT_MS, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions = {}): Promise<QueryResult> {
+  query(relays: string[], filters: Filter[], { maxWaitMs = QUERY_WAIT_MS, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS, maxTags = MAX_TAGS }: QueryOptions = {}): Promise<QueryResult> {
     return new Promise<QueryResult>((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       const WS = this.#WS ?? globalThis.WebSocket;
@@ -121,7 +134,7 @@ export class SocketReader implements RelayReader {
       const events: Event[] = [];
       const sockets: WebSocket[] = [];
       const sub = subId();
-      let chars = 0, opened = 0, finished = 0, pending = targets.length, settled = false;
+      let chars = 0, opened = 0, finished = 0, eose = 0, dropped = 0, pending = targets.length, settled = false;
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
@@ -130,7 +143,7 @@ export class SocketReader implements RelayReader {
         for (const ws of sockets) shut(ws, sub);
         if (error) reject(error);
         else if (!opened) reject(new Error('No relay answered'));
-        else resolve({ events, complete: finished > 0 });
+        else resolve({ events, complete: finished > 0, eose, dropped });
       };
       const onAbort = () => finish(abortError(signal));
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -150,16 +163,17 @@ export class SocketReader implements RelayReader {
         ws.onclose = end;
         ws.onmessage = (m: MessageEvent) => {
           if (ended || settled) return;
-          if (typeof m.data !== 'string') { end(); return; } // relays speak text: not one to read
+          if (typeof m.data !== 'string') { dropped++; end(); return; } // relays speak text: not one to read
           chars += Math.max(MESSAGE_COST, m.data.length);
           if (chars > maxChars) { finish(); return; }
           if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { end(); return; }
-          const msg = readMessage(m.data, sub);
+          const msg = readMessage(m.data, sub, maxMessageChars);
+          if (msg === 'dropped') { dropped++; return; }
           if (!msg) return;
           if (msg[0] === 'EVENT') {
-            if (eventShaped(msg[2])) events.push(msg[2]);
+            if (eventShaped(msg[2], maxTags)) events.push(msg[2]); else dropped++;
             if (++count >= maxEventsPerRelay) { finished++; end(); }
-          } else if (msg[0] === 'EOSE') { finished++; end(); }
+          } else if (msg[0] === 'EOSE') { finished++; eose++; end(); }
           else if (msg[0] === 'CLOSED') end();
         };
       }
@@ -196,7 +210,7 @@ export class SocketReader implements RelayReader {
         if (chars > maxChars) { stopAll('budget'); return; }
         if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { end(); return; }
         const msg = readMessage(m.data, sub);
-        if (!msg) return;
+        if (!msg || msg === 'dropped') return;
         if (msg[0] === 'EVENT') {
           if (++count > maxEventsPerRelay) { end(); return; }
           if (eventShaped(msg[2])) handlers.onEvent(msg[2]);

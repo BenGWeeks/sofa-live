@@ -24,8 +24,8 @@ describe('locked in this version', () => {
     expect({ CHAT_POSTING: unlocked.CHAT_POSTING, ZAPS: unlocked.ZAPS, FOLLOWING: unlocked.FOLLOWING }).toEqual({ CHAT_POSTING: true, ZAPS: true, FOLLOWING: true });
   });
 
-  it('the signer is asked for the public key, and to sign follow lists (kind 3), only', () => {
-    expect(PERMISSIONS).toEqual(['get_public_key', 'sign_event:3']);
+  it('the signer is asked for the public key only (no standing permission even for follow lists)', () => {
+    expect(PERMISSIONS).toEqual(['get_public_key']);
   });
 
   it('the app refuses to post to chat, whatever is asked', async () => {
@@ -37,7 +37,7 @@ describe('locked in this version', () => {
 });
 
 describe('signing in this version', () => {
-  it('no chat message, zap request or other kind reaches the phone, not even with a session approved by a test build', async () => {
+  it('no chat message, zap request, follow list or other kind reaches the phone through sign(), not even with a session approved by a test build', async () => {
     const account = { pubkey: 'a'.repeat(64), pairedAt: 1, session: { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } }, approvedAt: 5 };
     const m = new Map<string, string>([[ACCOUNT_KEY, JSON.stringify(account)]]);
     let asked = 0;
@@ -46,7 +46,7 @@ describe('signing in this version', () => {
       phone: async () => { asked++; throw new Error('the phone must never be asked'); }, publish: async () => { throw new Error('nothing may be sent'); } });
     await a.start();
     expect(a.approved).toBe(true);
-    for (const kind of [1311, 9734, 1, 0, 7, 10002]) {
+    for (const kind of [1311, 9734, 3, 1, 0, 7, 10002]) {
       await expect(a.sign({ kind, created_at: 1, tags: [], content: '' }, a.pairing), String(kind)).rejects.toBeInstanceOf(NotAllowed);
     }
     expect(asked).toBe(0);

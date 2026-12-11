@@ -8,15 +8,14 @@ function memory() {
 }
 
 describe('signing in', () => {
-  it('with posting and zaps locked, asks the signer for the public key and, for Follow, to sign follow lists (kind 3) only', () => {
-    expect(PERMISSIONS).toEqual(['get_public_key', 'sign_event:3']);
+  it('with posting and zaps locked, asks the signer for the public key and nothing else (Follow asks the phone each time)', () => {
+    expect(PERMISSIONS).toEqual(['get_public_key']);
     const uri = pairingUri(generateSecretKey(), 'abc', { relays: ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.snort.social'], appName: 'Sofa Live' });
     expect(uri.startsWith('nostrconnect://')).toBe(true);
     const params = new URL(uri).searchParams;
-    expect(params.get('perms')).toBe('get_public_key,sign_event:3');
+    expect(params.get('perms')).toBe('get_public_key');
     expect(params.getAll('relay')).toHaveLength(3);
-    expect(uri).not.toContain('sign_event:1311');
-    expect(uri).not.toContain('sign_event:9734');
+    expect(uri).not.toContain('sign_event');
   });
 
   it('keeps the key, the session (no secret of the person’s) and the approval; reads back nothing else', () => {

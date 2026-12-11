@@ -53,7 +53,7 @@ async function start(approvedAt: number | null = null) {
     reader, storage: storage(approvedAt), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
     // The phone: signs what it is shown, as the signed-in person.
     phone: async (_account, template) => { signed.push(structuredClone(template)); return finalizeEvent(structuredClone(template), me.sk); },
-    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [] }; },
+    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [], sent: relays }; },
   });
   component = mount(App, { target: document.body });
   await vi.waitFor(() => expect(document.querySelector('.tile')).toBeTruthy());

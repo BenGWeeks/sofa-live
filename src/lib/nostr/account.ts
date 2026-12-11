@@ -22,7 +22,7 @@ import { generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type 
 import { BunkerSigner, createNostrConnectURI } from 'nostr-tools/nip46';
 import * as nip44 from 'nostr-tools/nip44';
 import { bytesToHex, hexToBytes, normalizeURL } from 'nostr-tools/utils';
-import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
+import { CHAT_POSTING, ZAPS } from '../../../shared/features.ts';
 import { MAX_MESSAGE_CHARS, relayAllowed, signedEvent } from './reader.ts';
 
 /** The session with the phone: no secret of the person's in here. */
@@ -44,7 +44,8 @@ export interface Account {
 
 export const ACCOUNT_KEY = 'sofa-live:account';
 /** What is asked of the signer: the public key, and signatures only for what this build can post. */
-export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : []), ...(FOLLOWING ? ['sign_event:3'] : [])];
+// No standing permission for follow lists (kind 3): the phone asks about each change.
+export const PERMISSIONS = ['get_public_key', ...(CHAT_POSTING ? ['sign_event:1311'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
 const HEX64 = /^[0-9a-f]{64}$/;
 /** NIP-46 messages. */
 const NOSTR_CONNECT = 24133;
@@ -131,7 +132,7 @@ export interface PairingPool {
  * budget (or one message too big, or not text), `onOverBudget` is called and the caller closes it.
  * `WS`: tests give a fake.
  */
-export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket): PairingPool {
+export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, onSend?: (url: string, data: string) => void): PairingPool {
   const allowed = new Set(relays.filter(relayAllowed).map((r) => normalizeURL(r)));
   const sockets = new Set<WebSocket>();
   let messages = 0, chars = 0, over = false, closed = false;
@@ -145,6 +146,13 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
       if (closed) { try { ws.close(); } catch { /* not open */ } }
       sockets.add(ws);
       ws.addEventListener('close', () => sockets.delete(ws));
+      // Once closed (given up, or cancelled), nothing more is sent: dropped, as a closed socket would.
+      const send = ws.send.bind(ws);
+      ws.send = (data: Parameters<WebSocket['send']>[0]) => {
+        if (closed) return;
+        if (typeof data === 'string') onSend?.(ws.url, data);
+        send(data);
+      };
       ws.addEventListener('message', (m: MessageEvent) => {
         if (over || closed) { m.stopImmediatePropagation(); return; }
         const size = typeof m.data === 'string' ? m.data.length : Infinity;
@@ -329,18 +337,39 @@ export const signOnPhone: PhoneSigner = async (account, template, { relays, sign
   }
 };
 
-export interface PublishResult { ok: string[]; failed: string[] }
+export interface PublishResult {
+  /** Relays that said OK. */
+  ok: string[];
+  /** Relays that refused it, didn't answer, or weren't reached. */
+  failed: string[];
+  /** Relays it was written to (an OK or not): none means it never left this TV. */
+  sent: string[];
+}
+export interface PublishOptions {
+  /** Abort: nothing more is sent, and what is known so far is returned at once. */
+  signal?: AbortSignal;
+  /** Tests: a fake WebSocket. */
+  WS?: typeof WebSocket;
+}
 /** Sending a signed event to the relays (tests give a fake). */
-export type Publisher = (event: VerifiedEvent, relays: string[], WS?: typeof WebSocket) => Promise<PublishResult>;
+export type Publisher = (event: VerifiedEvent, relays: string[], options?: PublishOptions) => Promise<PublishResult>;
 
-/** Send it to the configured relays over a pool of its own, closed when every relay has answered (or after 10 s). */
-export const publishToRelays: Publisher = async (event, relays, WS) => {
+/**
+ * Send it to `relays` over a pool of its own, closed when every relay has answered (or after
+ * 10 s), or as soon as `signal` aborts: then nothing more is sent.
+ */
+export const publishToRelays: Publisher = async (event, relays, { signal, WS } = {}) => {
   const targets = relays.filter(relayAllowed);
-  const { pool, close } = pairingPool(targets, () => close(), WS);
+  const ok: string[] = [], failed: string[] = [];
+  const sent = new Set<string>();
+  const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
+  const result = () => ({ ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))) });
+  if (signal?.aborted) return { ok: [], failed: targets, sent: [] };
+  const { pool, close } = pairingPool(targets, () => close(), WS, sentBy);
+  const stopped = new Promise<void>((resolve) => signal?.addEventListener('abort', () => { close(); resolve(); }, { once: true }));
   try {
-    const results = await Promise.allSettled(pool.publish(targets, event, { maxWait: 10_000 }));
-    const ok: string[] = [], failed: string[] = [];
-    results.forEach((r, i) => (r.status === 'fulfilled' ? ok : failed).push(targets[i]!));
-    return { ok, failed };
+    const each = pool.publish(targets, event, { maxWait: 10_000 }).map((p, i) => p.then(() => { ok.push(targets[i]!); }, () => { failed.push(targets[i]!); }));
+    await Promise.race([Promise.all(each), stopped]);
+    return result();
   } finally { close(); }
 };

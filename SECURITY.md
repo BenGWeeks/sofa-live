@@ -45,8 +45,10 @@ the app's connection in your signer app), then tell us.
   enforces them for stream playlists, segments and keys, and pictures are checked before they are shown.
 - The relay rules: `wss://` only, only the relays the server's config names, and failing closed when the
   config can't be read.
-- Read-only sign-in over NIP-46 (`nostrconnect://`, `get_public_key` only), its pairing relay pool and
-  its limits, and what is kept in the browser's storage.
+- Sign-in over NIP-46 (`nostrconnect://`, `get_public_key` the only permission asked), its pairing relay
+  pool and its limits, and what is kept in the browser's storage.
+- Follow / Unfollow (on in this version): the only thing it signs, on the phone, after a confirmation on
+  the TV; the list is read in full first and changed by exactly one entry (see the README's Follow section).
 - The family filter: streams marked for adults (NIP-36 `content-warning`, an `nsfw`-style tag, or 🔞 in
   the title) are left out.
 - The Content Security Policy and the systemd user unit in `deploy/`.
@@ -76,13 +78,17 @@ the app's connection in your signer app), then tell us.
 ## How Sofa Live protects itself
 
 - **Your private key stays on the phone:** Sofa Live needs no secrets, and none are in the repository. Signing in is
-  optional and read-only: the phone's signer app tells the TV your public key (`get_public_key` is the
-  only permission asked), and that public key, with when it was paired, is all that is kept, in this
-  app's browser storage. Your private key never leaves the phone. For pairing, the TV makes a throwaway
-  key of its own, used only for pairing (to sign and encrypt the one `get_public_key` exchange); it is thrown away once the phone
-  has answered, and the pairing relay pool is closed as a whole when pairing ends.
-- **Nothing posts:** posting chat, zaps and reactions are not built. The chat is read-only. If posting is
-  ever added, it will need a new pairing with signing permissions, and the maintainer's approval first.
+  optional: the phone's signer app tells the TV your public key (`get_public_key` is the only
+  permission asked), and the TV keeps that, with the session to your phone (a throwaway client key that
+  only identifies the TV to your phone, and your signer's public key and relays), in this app's browser
+  storage. Your private key never leaves the phone. That throwaway client key is the TV's own, made for
+  the pairing: it only encrypts the messages to your phone and is forgotten on sign-out. The pairing
+  relay pool is closed as a whole when pairing ends, and each signing request uses a pool of its own.
+- **Only Follow signs, and only when you ask:** chat posting and zaps are built but locked off in this
+  version (the build is scanned for them), and reactions are not built. The chat is read-only. Follow and
+  Unfollow change your public follow list: each change is confirmed on the TV and approved on your phone,
+  and is refused rather than made to a list that couldn't be read in full, or one older than this TV has
+  seen.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is
