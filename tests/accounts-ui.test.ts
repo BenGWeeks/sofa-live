@@ -36,7 +36,7 @@ vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
   };
 });
 
-import { ACCOUNTS_FULL, resetApp, SLOW_ACCOUNT_MS, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNTS_FULL, resetApp, SIGN_IN_FAILED, SLOW_ACCOUNT_MS, SWITCH_FAILED, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, ACCOUNTS_KEY, ACCOUNTS_REV_KEY, bumpAccountsRev, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
@@ -128,7 +128,7 @@ describe('the account menu', () => {
     expect(await app.switchTo(bob.pk)).toBe('switched');
     flushSync();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    expect(toasts()).toContain('Signed-in account changed');
+    expect(toasts()).toContain('Accounts changed on this TV. Try again.');
     // Another window switches back to Alice: Bob's question closes here.
     app.router.openDialog({ kind: 'confirm', title: 'For Bob', body: '', confirmLabel: 'Go', onConfirm: () => undefined, pairing: app.pairing });
     flushSync();
@@ -160,6 +160,17 @@ describe('the account menu', () => {
     click(buttonNamed('Sign out'));
     await vi.waitFor(() => expect(app.account?.pubkey).toBe(carol.pk));
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([bob.pk, carol.pk]);
+    await vi.waitFor(() => expect(toasts()).toContain('Signed out of Alice. Signed in as Carol'));
+  });
+
+  it('Sign out of the last account: only “Signed out of” is said', async () => {
+    await start([entry(alice.pk, '1')]);
+    await openMenu();
+    click($('account-sign-out'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Alice?'));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed out of Alice'));
+    expect(app.account).toBeNull();
   });
 
   it('Add account pairs another and makes it active; with four paired it says so instead (no one is dropped)', async () => {
@@ -204,7 +215,7 @@ describe('the account menu', () => {
     expect(loadAccounts(storage())[0]).toMatchObject({ pubkey: alice.pk, silent: false, session: { clientSecret: '9'.repeat(64) } });
   });
 
-  it('GPT: Pair again for Alice, another window switches to Bob, then Alice’s phone answers: dropped, the dialog closes, Bob stays', async () => {
+  it('Pair again for Alice, another window switches to Bob, then Alice’s phone answers: dropped, the dialog closes, Bob stays', async () => {
     await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2')]);
     await openMenu();
     holdScan = true;
@@ -215,13 +226,13 @@ describe('the account menu', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
     await vi.waitFor(() => expect(app.account?.pubkey).toBe(bob.pk));
     deliver!();
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(app.account?.pubkey).toBe(bob.pk);
     expect(loadAccounts(storage())[0]).toMatchObject({ pubkey: alice.pk, session: session('1'), silent: true });
   });
 
-  it('GPT: Pair again for Alice (not active), Alice is signed out of in another window, then her phone answers: she isn’t added back', async () => {
+  it('Pair again for Alice (not active), Alice is signed out of in another window, then her phone answers: she isn’t added back', async () => {
     await start([entry(bob.pk, '2'), entry(alice.pk, '1', { silent: true })]);
     await openMenu();
     holdScan = true;
@@ -231,13 +242,13 @@ describe('the account menu', () => {
     saveAccounts(storage(), loadAccounts(storage()).filter((a) => a.pubkey !== alice.pk));
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNTS_KEY }));
     deliver!();
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(app.account?.pubkey).toBe(bob.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([bob.pk]);
   });
 
-  it('GPT (b): Pair again for Bob under Alice, another window switches Alice → Bob → Alice: the first switch closes it and cancels the code; Bob’s late answer changes nothing', async () => {
+  it('Pair again for Bob under Alice, another window switches Alice → Bob → Alice: the first switch closes it and cancels the code; Bob’s late answer changes nothing', async () => {
     await start([entry(alice.pk, '1'), entry(bob.pk, '2', { silent: true })]);
     await openMenu();
     holdScan = true;
@@ -250,7 +261,7 @@ describe('the account menu', () => {
     flushSync();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(cancels).toBeGreaterThan(0);
-    expect(toasts()).toContain('Signed-in account changed');
+    expect(toasts()).toContain('Accounts changed on this TV. Try again.');
     store.set(ACCOUNT_KEY, asStored(alice.pk, '1'));
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
     await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
@@ -260,7 +271,7 @@ describe('the account menu', () => {
     expect(loadAccounts(storage()).find((a) => a.pubkey === bob.pk)).toMatchObject({ session: session('2'), silent: true });
   });
 
-  it('GPT (b): Add account under Alice, another window switches to Bob and signs Bob out (back to Alice): closed at the first change; Bob’s late answer doesn’t bring him back', async () => {
+  it('Add account under Alice, another window switches to Bob and signs Bob out (back to Alice): closed at the first change; Bob’s late answer doesn’t bring him back', async () => {
     await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
     await openMenu();
     holdScan = true;
@@ -282,7 +293,7 @@ describe('the account menu', () => {
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
   });
 
-  it('signing out of another account while the active one’s follow change holds the lock: “Signing out…”, then done', async () => {
+  it('signing out of the active account while its follow change holds the lock: “Signing out…”, then “Signed out of Alice. Signed in as Bob”', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
@@ -290,18 +301,33 @@ describe('the account menu', () => {
       const held = locks.request(`sofa-live-follow:${alice.pk}`, () => new Promise<void>((r) => { release = r; }));
       await openMenu();
       await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
-      click($('account-sign-out-1'));
-      await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+      click($('account-sign-out'));
+      await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Alice?'));
       click(buttonNamed('Sign out'));
       await vi.advanceTimersByTimeAsync(SLOW_ACCOUNT_MS + 10);
       expect(toasts()).toContain('Signing out…');
-      expect(toasts()).not.toContain('Signed out of Bob');
+      expect(app.account?.pubkey).toBe(alice.pk);
       release();
       await held;
-      await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
+      await vi.waitFor(() => expect(toasts()).toContain('Signed out of Alice. Signed in as Bob'));
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('signing out of another account while the active one’s follow change holds the lock: done at once, and only that is said', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    const held = locks.request(`sofa-live-follow:${alice.pk}`, () => new Promise<void>(() => undefined));
+    void held;
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
+    await new Promise((r) => setTimeout(r, SLOW_ACCOUNT_MS + 20));
+    expect(toasts()).toEqual(['Signed out of Bob']);
+    expect(app.account?.pubkey).toBe(alice.pk);
   });
 
   it('a switch waiting its turn (the active account’s follow change holds the lock): “Switching…”, then done; at once: no “Switching…”', async () => {
@@ -369,7 +395,7 @@ describe('the account menu', () => {
     return async () => { release(); await held; };
   }
 
-  it('GPT (c): Pair again for Bob, the phone answers while the save waits, and another window goes Alice → Bob → Alice: the answer is dropped', async () => {
+  it('Pair again for Bob, the phone answers while the save waits, and another window goes Alice → Bob → Alice: the answer is dropped', async () => {
     const A = entry(alice.pk, '1'), B = entry(bob.pk, '2', { silent: true });
     await start([A, B]);
     await openMenu();
@@ -379,13 +405,13 @@ describe('the account menu', () => {
     elsewhere(A);
     await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
     await release();
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(app.account?.pubkey).toBe(alice.pk);
     expect(loadAccounts(storage()).find((a) => a.pubkey === bob.pk)).toMatchObject({ session: session('2'), silent: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('GPT (c): Add account, Bob’s phone answers while the save waits, and another window switches to Bob then signs Bob out: Bob isn’t brought back', async () => {
+  it('Add account, Bob’s phone answers while the save waits, and another window switches to Bob then signs Bob out: Bob isn’t brought back', async () => {
     const A = entry(alice.pk, '1'), B = entry(bob.pk, '2');
     await start([A, B]);
     await openMenu();
@@ -395,9 +421,46 @@ describe('the account menu', () => {
     elsewhere(A, [A]);
     await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
     await release();
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(app.account?.pubkey).toBe(alice.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
+  });
+
+  it('Pair again for an account that isn’t active: it is signed in, and the toast says so', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2', { silent: true })]);
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    scannedBy = bob.pk;
+    click($('account-pair-again-1'));
+    await vi.waitFor(() => expect(toasts()).toContain('Paired again. Signed in as Bob'));
+    expect(app.account?.pubkey).toBe(bob.pk);
+    expect(toasts()).not.toContain('Paired again');
+  });
+
+  it('a switch that throws is said as not saved, never left unhandled', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    app.switchTo = () => Promise.reject(new Error('storage went away'));
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    click($('account-1'));
+    await vi.waitFor(() => expect(toasts()).toContain(SWITCH_FAILED));
+    expect(app.account?.pubkey).toBe(alice.pk);
+  });
+
+  it('a sign-in that throws is said as not saved: the spent code goes, and Try again gives a fresh one', async () => {
+    await start([entry(alice.pk, '1')]);
+    const real = app.signIn.bind(app);
+    app.signIn = () => Promise.reject(new Error('storage went away'));
+    await openMenu();
+    click($('account-add'));
+    await vi.waitFor(() => expect(toasts()).toContain(SIGN_IN_FAILED));
+    expect($('pair-failed')?.textContent).toContain('couldn’t save');
+    expect(document.querySelector('[aria-label="QR code"]')).toBeNull(); // the spent code is gone
+    expect(app.account?.pubkey).toBe(alice.pk);
+    app.signIn = real;
+    click($('pair-try-again'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed in as Erin'));
+    expect(codes).toBe(2);
   });
 
   it('a save storage refused (after the change count moved): Try again is still for the same accounts, and works', async () => {
@@ -409,7 +472,7 @@ describe('the account menu', () => {
     refuseKey = null;
     click($('pair-try-again'));
     await vi.waitFor(() => expect(toasts()).toContain('Signed in as Erin'));
-    expect(toasts()).not.toContain('Signed-in account changed');
+    expect(toasts()).not.toContain('Accounts changed on this TV. Try again.');
   });
 
   it('our own save, waiting for the lock with nothing changed meanwhile, is kept and says so', async () => {
@@ -419,7 +482,7 @@ describe('the account menu', () => {
     await release();
     await vi.waitFor(() => expect(toasts()).toContain('Signed in as Erin'));
     expect(app.account?.pubkey).toBe(erin.pk);
-    expect(toasts()).not.toContain('Signed-in account changed');
+    expect(toasts()).not.toContain('Accounts changed on this TV. Try again.');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -433,7 +496,7 @@ describe('the account menu', () => {
     elsewhere(B, undefined, false);
     elsewhere(A, undefined, false);
     click(buttonNamed('Sign out'));
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
   });
 
@@ -446,12 +509,12 @@ describe('the account menu', () => {
     elsewhere(B, undefined, false);
     elsewhere(A, undefined, false);
     click(buttonNamed('Sign out'));
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(app.account?.pubkey).toBe(alice.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
   });
 
-  it('GPT: “Sign out of Bob?” asked while Alice was active, and Bob is switched to before it is confirmed: nothing is done', async () => {
+  it('“Sign out of Bob?” asked while Alice was active, and Bob is switched to before it is confirmed: nothing is done', async () => {
     await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
     await openMenu();
     await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
@@ -460,7 +523,7 @@ describe('the account menu', () => {
     // Another window switches to Bob; this one hasn't heard yet when Sign out is pressed.
     store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: bob.pk, pairedAt: 2, session: session('2'), approvedAt: null }));
     click(buttonNamed('Sign out'));
-    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    await vi.waitFor(() => expect(toasts()).toContain('Accounts changed on this TV. Try again.'));
     expect(app.account?.pubkey).toBe(bob.pk);
     expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
   });

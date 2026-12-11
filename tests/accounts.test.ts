@@ -181,13 +181,13 @@ describe('add, switch and sign out', () => {
     await tv.app.signIn(paired(b, '2'));
     await tv.app.signIn(paired(c, '3'));
     await tv.app.switchTo(a.pk); // used: b, c, then a
-    expect(await tv.app.signOut(tv.app.pairing)).toBe('signed-out');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('signed-out');
     expect(tv.app.account?.pubkey).toBe(c.pk); // c was used after b
     expect(tv.app.accounts.map((x) => x.pubkey)).toEqual([b.pk, c.pk]);
     await vi.waitFor(() => expect(tv.app.follows).toEqual(new Set()));
-    expect(await tv.app.signOut(tv.app.pairing)).toBe('signed-out');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('signed-out');
     expect(tv.app.account?.pubkey).toBe(b.pk);
-    expect(await tv.app.signOut(tv.app.pairing)).toBe('signed-out');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('signed-out');
     expect(tv.app.account).toBeNull();
     expect(tv.app.accounts).toEqual([]);
     expect([...store.m.keys()].filter((k) => k === ACCOUNT_KEY || k === ACCOUNTS_KEY)).toEqual([]);
@@ -219,7 +219,7 @@ describe('add, switch and sign out', () => {
     await two.app.start();
     let release!: () => void;
     const held = locks.request(`sofa-live-follow:${a.pk}`, () => new Promise<void>((r) => { release = r; })); // A's change, in a window that can't be told
-    const out = two.app.signOut(two.app.pairing); // for A
+    const out = two.app.signOut(two.app.pairing, two.app.accountsRev()); // for A
     await new Promise((r) => setTimeout(r, 5));
     store.m.set(ACCOUNT_KEY, JSON.stringify({ pubkey: b.pk, pairedAt: NOW, session: session('2'), approvedAt: null })); // switched elsewhere meanwhile (as the list has B)
     const accounts = store.m.get(ACCOUNTS_KEY);
@@ -230,24 +230,27 @@ describe('add, switch and sign out', () => {
     expect(store.m.get(ACCOUNTS_KEY)).toBe(accounts);
   });
 
-  it('“Sign out of B?” confirmed while another window’s change holds A’s lock, and B is switched to meanwhile: changed, B stays', async () => {
+  it('“Sign out of B?” (not active) while a follow change of A’s holds the lock: done at once, without the lock; made stale by a switch meanwhile: refused', async () => {
     const store = shared();
     const locks = new FakeLocks();
     const tv = windowOf(store, locks);
     await tv.app.start();
     await tv.app.signIn(paired(b, '2'));
+    await tv.app.signIn(paired(c, '3'));
     await tv.app.switchTo(a.pk);
     const opening = tv.app.pairing;
-    const pairingOfB = pairingId(tv.app.accounts.find((x) => x.pubkey === b.pk)!);
+    const ofB = pairingId(tv.app.accounts.find((x) => x.pubkey === b.pk)!), ofC = pairingId(tv.app.accounts.find((x) => x.pubkey === c.pk)!);
     let release!: () => void;
     const held = locks.request(`sofa-live-follow:${a.pk}`, () => new Promise<void>((r) => { release = r; }));
-    const out = tv.app.forgetAccount(pairingOfB, opening, tv.app.accountsRev());
-    await new Promise((r) => setTimeout(r, 5));
-    store.m.set(ACCOUNT_KEY, JSON.stringify({ pubkey: b.pk, pairedAt: NOW, session: session('2'), approvedAt: null }));
+    const asked = locks.asked.length;
+    expect(await tv.app.forgetAccount(ofB, opening, tv.app.accountsRev())).toBe('signed-out'); // nothing to wait for
+    expect(locks.asked).toHaveLength(asked);
+    const rev = tv.app.accountsRev();
+    store.m.set(ACCOUNT_KEY, JSON.stringify({ pubkey: c.pk, pairedAt: NOW, session: session('3'), approvedAt: null })); // switched elsewhere
+    expect(await tv.app.forgetAccount(ofC, opening, rev)).toBe('changed');
+    expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, c.pk]);
     release();
     await held;
-    expect(await out).toBe('changed');
-    expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
   });
 
   it('Pair again answered while another window’s change holds the lock, and the account is removed meanwhile: dropped', async () => {
@@ -286,9 +289,8 @@ describe('add, switch and sign out', () => {
     const tv = windowOf(store);
     await tv.app.start();
     expect(tv.app.account).toBeNull();
-    expect(await tv.app.signOut()).toBe('signed-out');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('changed'); // nobody to sign out of
     expect(tv.app.account).toBeNull();
-    expect(store.m.has(ACCOUNT_KEY)).toBe(false);
     expect(stored(store)).toHaveLength(2);
   });
 
@@ -419,7 +421,7 @@ describe('storage that won’t take it', () => {
     const tv = windowOf(store);
     await tv.app.start();
     store.refused.add(ACCOUNT_KEY);
-    expect(await tv.app.signOut(tv.app.pairing)).toBe('not-forgotten');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('not-forgotten');
     expect(tv.app.account?.pubkey).toBe(a.pk);
     expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk]);
   });

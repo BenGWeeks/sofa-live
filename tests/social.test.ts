@@ -170,10 +170,10 @@ describe('posting to chat (unlocked build)', () => {
     click($('chat'));
     click($('say'));
     await vi.waitFor(() => expect(dialogText()).toContain('Say something'));
-    await app.signOut();
+    await app.signOut(app.pairing, app.accountsRev());
     flushSync();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    expect(document.body.textContent).toContain('Signed-in account changed');
+    expect(document.body.textContent).toContain('Accounts changed on this TV. Try again.');
     expect(store.has(ACCOUNT_KEY)).toBe(false);
     await expect(app.sign({ kind: 1311, created_at: NOW, tags: [], content: 'x' }, `${me.pk}:1`)).rejects.toThrow(/changed/);
     expect(signed).toEqual([]);

@@ -74,7 +74,7 @@ describe('the account across windows', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     // The other window signs out; this one hears of it.
-    expect(await other.app.signOut()).toBe('signed-out');
+    expect(await other.app.signOut(other.app.pairing, other.app.accountsRev())).toBe('signed-out');
     window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     expect(tv.app.account).toBeNull();
@@ -148,13 +148,13 @@ describe('signing out', () => {
     const pending = tv.app.sign(chat(), tv.app.pairing);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
     store.refuseRemove(true);
-    expect(await tv.app.signOut()).toBe('not-forgotten');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('not-forgotten');
     // Still stored, so still shown as signed in (a restart would be); signing was stopped anyway.
     expect(store.m.has(ACCOUNT_KEY)).toBe(true);
     expect(tv.app.account?.pubkey).toBe(me.pk);
     await expect(pending).rejects.toBeInstanceOf(PairingChanged);
     store.refuseRemove(false);
-    expect(await tv.app.signOut()).toBe('signed-out');
+    expect(await tv.app.signOut(tv.app.pairing, tv.app.accountsRev())).toBe('signed-out');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
     expect(tv.app.account).toBeNull();
   });
@@ -167,7 +167,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     await a.app.start();
     await b.app.start();
     const pairing = b.app.pairing; // B's "Allow posting" was opened for this
-    expect(await a.app.signOut()).toBe('signed-out');
+    expect(await a.app.signOut(a.app.pairing, a.app.accountsRev())).toBe('signed-out');
     // B hasn't heard yet (no storage event), and the person confirms.
     expect(b.app.approve(pairing)).toBe('changed');
     expect(store.m.has(ACCOUNT_KEY)).toBe(false);
@@ -228,7 +228,7 @@ describe('review of d5ab9af: stale writes never undo a sign-out', () => {
     await tv.app.start();
     const pairing = tv.app.pairing;
     store.m.set(ACCOUNT_KEY, JSON.stringify(theirs));
-    expect(await tv.app.signOut(pairing)).toBe('changed');
+    expect(await tv.app.signOut(pairing, tv.app.accountsRev())).toBe('changed');
     expect(JSON.parse(store.m.get(ACCOUNT_KEY)!)).toEqual(theirs);
     expect(tv.app.account?.pubkey).toBe(other.pk);
   });

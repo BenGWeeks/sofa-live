@@ -17,7 +17,7 @@ export async function switchTo(pubkey: string): Promise<void> {
   app.router.closeDialog();
   const slow = setTimeout(() => app.toast('Switching…'), SLOW_ACCOUNT_MS); // waiting its turn
   let result: Awaited<ReturnType<typeof app.switchTo>>;
-  try { result = await app.switchTo(pubkey); } finally { clearTimeout(slow); }
+  try { result = await app.switchTo(pubkey); } catch { result = 'not-saved'; } finally { clearTimeout(slow); } // thrown: said as not saved
   if (result === 'already') return;
   if (result === 'switched') app.toast(`Signed in as ${nameOf(pubkey)}`, 'ok');
   else if (result === 'gone') app.toast('That account isn’t on this TV any more', 'error');

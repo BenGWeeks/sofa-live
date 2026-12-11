@@ -86,8 +86,8 @@ export function loadAccount(storage: Pick<Storage, 'getItem'>): Account | null {
 }
 
 /**
- * Save it; null forgets everything (sign out). False if storage refused (full or unwritable):
- * signing in is then for this session only, and signing out has not forgotten anything.
+ * Save the active account; null: none is active. False if storage refused (full or unwritable):
+ * then nothing has changed (see LiveApp's #changeAccounts, which puts the list back).
  */
 export function saveAccount(storage: Pick<Storage, 'setItem' | 'removeItem'>, account: Account | null): boolean {
   try {

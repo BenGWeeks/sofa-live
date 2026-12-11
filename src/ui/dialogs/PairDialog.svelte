@@ -11,7 +11,7 @@
    * (checked under the lock), whatever happened meanwhile, the answer is dropped.
    */
   import { onMount, untrack } from 'svelte';
-  import { ACCOUNTS_FULL, app, holds, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
+  import { ACCOUNTS_CHANGED, ACCOUNTS_FULL, app, holds, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
   import { MAX_ACCOUNTS, pairingId, startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import { nameOf } from '../accounts.ts';
@@ -37,7 +37,7 @@
     if (ok || saving || gone) return;
     untrack(() => {
       gone = true; // the code is cancelled as the dialog closes (onMount's cleanup)
-      app.toast('Signed-in account changed', 'error');
+      app.toast(ACCOUNTS_CHANGED, 'error');
       app.router.closeDialog();
     });
   });
@@ -57,13 +57,16 @@
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
       saving = true;
       // The effect above sees our own change while this is set (it runs before signIn returns).
-      const saved = await app.signIn(paired, () => !gone && pairing === mine, bound).finally(() => { saving = false; });
+      // Anything thrown is taken as not saved (said, never left unhandled).
+      const saved = await app.signIn(paired, () => !gone && pairing === mine, bound).catch(() => false as const).finally(() => { saving = false; });
       if (gone || pairing !== mine) return;
-      if (saved === 'changed') { app.toast('Signed-in account changed', 'error'); app.router.closeDialog(); return; }
-      // The code is spent: it goes, and Try again (Pair again) gives a fresh one for the same account.
+      if (saved === 'changed') { app.toast(ACCOUNTS_CHANGED, 'error'); app.router.closeDialog(); return; }
+      // Not taken: the code is spent, so it goes; Try again gives a fresh one (for the same account).
       if (saved === 'full') { app.toast(ACCOUNTS_FULL, 'error'); pairing = null; failed = 'full'; return; }
-      if (!saved) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
-      app.toast(paired.pubkey === again ? 'Paired again' : `Signed in as ${nameOf(paired.pubkey)}`, 'ok');
+      if (!saved) { app.toast(SIGN_IN_FAILED, 'error'); pairing = null; failed = 'not-saved'; return; }
+      // Pair again for the account already active stays as it was; for another, it is now the one signed in.
+      const name = nameOf(paired.pubkey);
+      app.toast(paired.pubkey !== again ? `Signed in as ${name}` : bound.active === bound.target ? 'Paired again' : `Paired again. Signed in as ${name}`, 'ok');
       app.router.closeDialog();
     }, () => {
       if (gone || pairing !== mine) return;

@@ -128,7 +128,7 @@ describe('the pieces', () => {
     }
   });
 
-  it('Fable: a bare host (no scheme) is taken as wss://, then the same rules', () => {
+  it('a bare host (no scheme) is taken as wss://, then the same rules', () => {
     expect(writeRelays(relayList([['r', 'relay.example.org'], ['r', ' nos.example.org/ ', 'write'], ['r', 'wss://relay.example.org']])).relays).toEqual(['wss://relay.example.org', 'wss://nos.example.org/']);
     expect(writeRelays(relayList([['r', 'relay.local']])).refused).toBe('relay.local');
   });
@@ -416,7 +416,7 @@ describe('Follow and Unfollow', () => {
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NOT_IN_FULL);
   });
 
-  it('GPT: a newer list from a relay that then closed (no EOSE) is the base: Follow C keeps B', async () => {
+  it('a newer list from a relay that then closed (no EOSE) is the base: Follow C keeps B', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -425,7 +425,7 @@ describe('Follow and Unfollow', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT: Unfollow D, with the newer list only on a relay cut short: B is kept', async () => {
+  it('Unfollow D, with the newer list only on a relay cut short: B is kept', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, D], NOW - 500)]);
@@ -434,7 +434,7 @@ describe('Follow and Unfollow', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk]);
   });
 
-  it('GPT: a read that fails its quorum still takes the newest list it saw into K; a later stale read builds on K', async () => {
+  it('a read that fails its quorum still takes the newest list it saw into K; a later stale read builds on K', async () => {
     const t = tv();
     await t.app.start();
     const newer = follows([A, B], NOW - 100);
@@ -458,7 +458,7 @@ describe('Follow and Unfollow', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([friend.pk, other.pk, host.pk]);
   });
 
-  it('GPT: sent with no OK, then the next change: it builds on the list sent (K), never the one before', async () => {
+  it('sent with no OK, then the next change: it builds on the list sent (K), never the one before', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -483,7 +483,7 @@ describe('Follow and Unfollow', () => {
     expect(pks(t.asked[1]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT: storage that won’t keep the mark: refused before the phone is asked, every time', async () => {
+  it('storage that won’t keep the mark: refused before the phone is asked, every time', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -502,7 +502,7 @@ describe('Follow and Unfollow', () => {
     expect(u.asked).toHaveLength(0);
   });
 
-  it('GPT: the plan is only who and what: tampered tags or count are not what is signed; another base is refused', async () => {
+  it('the plan is only who and what: tampered tags or count are not what is signed; another base is refused', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, B], NOW - 100)]);
@@ -555,7 +555,7 @@ describe('Follow and Unfollow', () => {
     expect(t.relays.asked).toHaveLength(0);
   });
 
-  it('GPT: two windows at once: the second is refused while the first holds the lock; after, its old plan is refused, and a new one builds on the first’s change', async () => {
+  it('two windows at once: the second is refused while the first holds the lock; after, its old plan is refused, and a new one builds on the first’s change', async () => {
     const store = new Map<string, string>(), locks = new FakeLocks(), net = new Relays(), bus = new FakeBus();
     let answer!: () => void;
     const one = tv({ store, locks, net, bus, phone: (tpl) => new Promise((resolve) => { answer = () => resolve(finalizeEvent(structuredClone(tpl), me.sk)); }) });
@@ -628,7 +628,7 @@ describe('Follow and Unfollow', () => {
     expect(t.asked[0]!.created_at).toBe(NOW + 201);
   });
 
-  it('Fable S7: the OS clock is trusted; a quiet night (nothing new for hours, a list a year old) is no reason to refuse', async () => {
+  it('the OS clock is trusted; a quiet night (nothing new for hours, a list a year old) is no reason to refuse', async () => {
     const t = tv();
     t.relays.live = [liveEvent(host, { at: NOW - 8 * 3600 })];
     await t.app.start();
@@ -683,7 +683,7 @@ describe('Follow and Unfollow', () => {
     expect(t.relays.asked).toHaveLength(0);
   });
 
-  it('Fable: a relay list from a relay cut short is still the one used, and every write relay it names must answer', async () => {
+  it('a relay list from a relay cut short is still the one used, and every write relay it names must answer', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -730,7 +730,7 @@ describe('Follow and Unfollow', () => {
     expect(t.sent[0]!.relays).toContain('wss://w.example.org');
   });
 
-  it('GPT: nine write relays, all read and sent to; more than twenty, refused', async () => {
+  it('nine write relays, all read and sent to; more than twenty, refused', async () => {
     const t = tv();
     await t.app.start();
     const nine = Array.from({ length: 9 }, (_, i) => `wss://w${i}.example.org`);
@@ -788,7 +788,7 @@ describe('Follow and Unfollow', () => {
     expect([...t.app.followsUnsent]).toEqual([D.pk]);
   });
 
-  it('Fable: stopped after it was sent but before any OK: “may not have been saved”, and the list sent is kept', async () => {
+  it('stopped after it was sent but before any OK: “may not have been saved”, and the list sent is kept', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -824,7 +824,7 @@ describe('Follow and Unfollow', () => {
     expect(t.mark()?.id).not.toBe(t.sent[0]!.event.id);
   });
 
-  it('GPT: sign-out in another window while this one’s publisher connects: it is told to stop, and waits for it; nothing reaches a socket', async () => {
+  it('sign-out in another window while this one’s publisher connects: it is told to stop, and waits for it; nothing reaches a socket', async () => {
     const store = new Map<string, string>(), locks = new FakeLocks(), net = new Relays(), bus = new FakeBus();
     class Slow extends FakeSocket { constructor(url: string | URL) { super(url); this.readyState = 5; } }
     const WS = Slow as unknown as typeof WebSocket;
@@ -836,7 +836,7 @@ describe('Follow and Unfollow', () => {
     net.all([follows([A], NOW - 100)]);
     const pending = change(one, B.pk, 'follow');
     await vi.waitFor(() => expect(Slow.all.length).toBeGreaterThan(0));
-    expect(await two.app.signOut(two.app.pairing)).toBe('signed-out');
+    expect(await two.app.signOut(two.app.pairing, two.app.accountsRev())).toBe('signed-out');
     await expect(pending).rejects.toBeInstanceOf(FollowCancelled);
     for (const s of Slow.all) { s.readyState = 1; s.dispatchEvent(new Event('open')); }
     await new Promise((r) => setTimeout(r, 20));
@@ -855,7 +855,7 @@ describe('Follow and Unfollow', () => {
     one.publish = (_e, to) => new Promise((resolve) => { release = () => resolve({ ok: to, failed: [], sent: to }); });
     const pending = change(one, B.pk, 'follow');
     await vi.waitFor(() => expect(one.sent).toHaveLength(1));
-    const out = two.app.signOut(two.app.pairing);
+    const out = two.app.signOut(two.app.pairing, two.app.accountsRev());
     await new Promise((r) => setTimeout(r, 10));
     expect(store.has(ACCOUNT_KEY)).toBe(true); // waiting its turn
     expect(one.sent[0]!.mayPublish!()).toBe(true);
@@ -872,7 +872,7 @@ describe('Follow and Unfollow', () => {
     t.relays.all([follows([A], NOW - 100)]);
     const pending = change(t, B.pk, 'follow');
     await vi.waitFor(() => expect(t.asked).toHaveLength(1));
-    const out = t.app.signOut(t.app.pairing);
+    const out = t.app.signOut(t.app.pairing, t.app.accountsRev());
     await new Promise((r) => setTimeout(r, 10));
     expect(t.store.has(ACCOUNT_KEY)).toBe(true); // the phone hasn't answered yet: waiting
     answer();
@@ -988,7 +988,7 @@ describe('Follow and Unfollow', () => {
 });
 
 describe('round three: the invariants, replayed', () => {
-  it('GPT P1 #1 (I2): storage that won’t keep the signed list: nothing is sent', async () => {
+  it('storage that won’t keep the signed list: nothing is sent', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, D], NOW - 100)]);
@@ -998,7 +998,7 @@ describe('round three: the invariants, replayed', () => {
     expect(t.sent).toHaveLength(0);
   });
 
-  it('GPT P1 #1 (I2): the window closes after the first send; the next window, with the relays still behind, builds on it (Follow and Unfollow)', async () => {
+  it('the window closes after the first send; the next window, with the relays still behind, builds on it (Follow and Unfollow)', async () => {
     for (const [who, action, want] of [[C, 'follow', [A.pk, D.pk, B.pk, C.pk]], [D, 'unfollow', [A.pk, B.pk]]] as const) {
       const t = tv();
       await t.app.start();
@@ -1014,7 +1014,7 @@ describe('round three: the invariants, replayed', () => {
     }
   });
 
-  it('GPT P1 #2 (I1): a read refused for a drop still takes the newer list it was sent into K; a later stale read builds on it', async () => {
+  it('a read refused for a drop still takes the newer list it was sent into K; a later stale read builds on it', async () => {
     const t = tv();
     await t.app.start();
     const newer = follows([A, B], NOW - 100);
@@ -1027,7 +1027,7 @@ describe('round three: the invariants, replayed', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1 #2 (I1): the same for the relay list: the newer one, sent with a drop, is K; its write relay is read after', async () => {
+  it('the same for the relay list: the newer one, sent with a drop, is K; its write relay is read after', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -1039,7 +1039,7 @@ describe('round three: the invariants, replayed', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1 #4 (I3): a newer list recorded while the publisher connects (a refresh in this window) stops the sending; the row keeps it', async () => {
+  it('a newer list recorded while the publisher connects (a refresh in this window) stops the sending; the row keeps it', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1064,7 +1064,7 @@ describe('round three: the invariants, replayed', () => {
     expect(await change(u, C.pk, 'follow')).toBe('followed');
   });
 
-  it('GPT P1 #5: a newer relay list on a write relay names another write relay, which holds the newest follow list', async () => {
+  it('a newer relay list on a write relay names another write relay, which holds the newest follow list', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -1090,7 +1090,7 @@ describe('round three: the invariants, replayed', () => {
     await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_CHANGED);
   });
 
-  it('GPT P1 #5: a write relay this TV won’t use (an IP address): refused, naming it; nothing of the follow list read', async () => {
+  it('a write relay this TV won’t use (an IP address): refused, naming it; nothing of the follow list read', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -1108,7 +1108,7 @@ describe('round three: the invariants, replayed', () => {
     await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(writeRelayAuth('wss://paid.example.org'));
   });
 
-  it('GPT: every relay refuses it (OK false): “refused”, forgotten; Follow again asks the phone again', async () => {
+  it('every relay refuses it (OK false): “refused”, forgotten; Follow again asks the phone again', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1128,7 +1128,7 @@ describe('round three: the invariants, replayed', () => {
     expect(unconfirmed(t.known())).toBe(true);
   });
 
-  it('GPT: no OK at all, then the same Follow again: the list already signed is sent again (no new signature), not “already following”', async () => {
+  it('no OK at all, then the same Follow again: the list already signed is sent again (no new signature), not “already following”', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1166,7 +1166,7 @@ describe('round three: the invariants, replayed', () => {
     expect(pks(later.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk, D.pk]);
   });
 
-  it('GPT: two sign-ins queued behind one account: the second waits for the account installed meanwhile', async () => {
+  it('two sign-ins queued behind one account: the second waits for the account installed meanwhile', async () => {
     const locks = new FakeLocks();
     const t = tv({ locks });
     await t.app.start();
@@ -1201,7 +1201,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     return t;
   }
 
-  it('GPT headline / Fable N2: a resend is judged from its own parent: [A, B] seen meanwhile (dated between) stops it; B is never shown and then taken away', async () => {
+  it('a resend is judged from its own parent: [A, B] seen meanwhile (dated between) stops it; B is never shown and then taken away', async () => {
     const t = await uncertain();
     t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
     t.relays.startup = [follows([A, B], NOW - 50)];
@@ -1217,7 +1217,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(pks(t.asked[1]!.tags)).toEqual([A.pk, B.pk, C.pk, D.pk]);
   });
 
-  it('GPT headline, during the resend: [A, B] arrives while it is being sent; that send never happens', async () => {
+  it('during the resend: [A, B] arrives while it is being sent; that send never happens', async () => {
     const t = await uncertain();
     const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
     expect(plan.resend).toBe(true);
@@ -1230,7 +1230,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(t.known()!.conflict).not.toBeNull(); // still unresolved: nothing more is changed until it is
   });
 
-  it('GPT P1: Back while one relay has answered [A, B] and another hasn’t: [A, B] is kept; the next Follow C keeps B', async () => {
+  it('Back while one relay has answered [A, B] and another hasn’t: [A, B] is kept; the next Follow C keeps B', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all('hang');
@@ -1246,7 +1246,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1: storage won’t keep what a refresh saw: the row and Follow still count it (never a stale list built on); Follow refuses until storage keeps it', async () => {
+  it('storage won’t keep what a refresh saw: the row and Follow still count it (never a stale list built on); Follow refuses until storage keeps it', async () => {
     const t = tv();
     t.relays.startup = [follows([A, B], NOW - 50)];
     t.refuse = (k) => k === knownKey(3, me.pk);
@@ -1263,7 +1263,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1: storage that can’t be read once is an error, never “nothing”: a stale list never overwrites K', async () => {
+  it('storage that can’t be read once is an error, never “nothing”: a stale list never overwrites K', async () => {
     const t = tv();
     t.relays.startup = [follows([A, B], NOW - 50)];
     await t.app.start();
@@ -1281,7 +1281,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1: a list seen while K’s lock is busy (not yet written) still stops the send', async () => {
+  it('a list seen while K’s lock is busy (not yet written) still stops the send', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1304,7 +1304,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(pks(t.mark()!.tags)).toEqual([A.pk, B.pk]);
   });
 
-  it('GPT P1: sent to one relay, then a conflict arrives before the next: the next send stops, and it is no ordinary success', async () => {
+  it('sent to one relay, then a conflict arrives before the next: the next send stops, and it is no ordinary success', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1322,7 +1322,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect((await t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).base.id).toBe(t.sent[0]!.event.id);
   });
 
-  it('GPT: a newer relay list (naming a relay that is down) seen while sending stops the send', async () => {
+  it('a newer relay list (naming a relay that is down) seen while sending stops the send', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1336,7 +1336,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
   });
 
-  it('GPT P1: a second change that is refused everywhere, or never leaves, doesn’t erase the first uncertain one; nor does a refused resend', async () => {
+  it('a second change that is refused everywhere, or never leaves, doesn’t erase the first uncertain one; nor does a refused resend', async () => {
     for (const second of [
       async (_e: Event, to: string[]) => ({ ok: [], failed: to, sent: to, rejected: to }),
       async (_e: Event, to: string[]) => ({ ok: [], failed: to, sent: [] }),
@@ -1359,7 +1359,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     }
   });
 
-  it('GPT P1: an older list from another app, dated between an uncertain change and its parent: refused, rather than one of them dropped', async () => {
+  it('an older list from another app, dated between an uncertain change and its parent: refused, rather than one of them dropped', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1409,7 +1409,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect((await t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).resend).toBe(true);
   });
 
-  it('Fable: a bare host in the relay list is read and sent to as wss://', async () => {
+  it('a bare host in the relay list is read and sent to as wss://', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
@@ -1420,7 +1420,7 @@ describe('round four: K and G, replayed (GPT report d, Fable)', () => {
     expect(t.sent[0]!.relays).toContain('wss://w.example.org');
   });
 
-  it('GPT: sign-in queued while the stored account goes A → B → A: no lock is held while another is asked for, so it never stalls', async () => {
+  it('sign-in queued while the stored account goes A → B → A: no lock is held while another is asked for, so it never stalls', async () => {
     const locks = new FakeLocks();
     const t = tv({ locks });
     await t.app.start();
@@ -1454,7 +1454,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
   }
   const rejectAll: Publish = async (_e, to) => ({ ok: [], failed: to, sent: to, rejected: to });
 
-  it('GPT P1 #2: lists seen while a change waits to be sent ([A, B], then the newer [A, B, D]): G stops it, and going back keeps the newest', async () => {
+  it('lists seen while a change waits to be sent ([A, B], then the newer [A, B, D]): G stops it, and going back keeps the newest', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1474,7 +1474,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(pks(t.asked.at(-1)!.tags)).toEqual([A.pk, B.pk, D.pk, C.pk]);
   });
 
-  it('GPT P1 #2 / Fable N3: a second change refused everywhere goes back to the first, unconfirmed one, with what was seen meanwhile: a conflict with it, or a relay confirming it', async () => {
+  it('a second change refused everywhere goes back to the first, unconfirmed one, with what was seen meanwhile: a conflict with it, or a relay confirming it', async () => {
     // A list dated between the first change and its parent: a conflict (the floor), kept through going back.
     const t = await uncertain();
     const first = t.sent[0]!.event;
@@ -1499,7 +1499,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(unconfirmed(u.known())).toBe(false);
   });
 
-  it('Fable N3: two unconfirmed changes in a row; a list dated between the first and its parent is a conflict for the second too', async () => {
+  it('two unconfirmed changes in a row; a list dated between the first and its parent is a conflict for the second too', async () => {
     const t = await uncertain();
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
     t.relays.startup = [follows([A, D], NOW - 50)];
@@ -1508,7 +1508,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(t.sent).toHaveLength(2);
   });
 
-  it('Fable S10: a confirmation settles a conflict (the relays keep this TV’s change); the message says what to do', async () => {
+  it('a confirmation settles a conflict (the relays keep this TV’s change); the message says what to do', async () => {
     const t = await uncertain();
     t.relays.startup = [follows([A, D], NOW - 50)];
     await t.app.loadAccountData();
@@ -1520,7 +1520,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(await change(t, C.pk, 'follow')).toBe('followed');
   });
 
-  it('GPT P1 #3: Unfollow refused everywhere, and storage won’t take going back: “may not have been saved”; the next change waits for storage, then is made to the list before the Unfollow', async () => {
+  it('Unfollow refused everywhere, and storage won’t take going back: “may not have been saved”; the next change waits for storage, then is made to the list before the Unfollow', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, B], NOW - 100)]);
@@ -1534,7 +1534,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(pks(t.asked.at(-1)!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT P1 #3: the signed Unfollow written but not read back: never sent, “may not have been saved”, never “nothing was changed”; it is K, and the button sends it', async () => {
+  it('the signed Unfollow written but not read back: never sent, “may not have been saved”, never “nothing was changed”; it is K, and the button sends it', async () => {
     for (const lasting of [false, true]) {
       const t = tv();
       await t.app.start();
@@ -1561,7 +1561,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     }
   });
 
-  it('GPT P1 #3: a change a relay has already sent back (confirmed) is never undone by a later all-refused result: it is done', async () => {
+  it('a change a relay has already sent back (confirmed) is never undone by a later all-refused result: it is done', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1575,7 +1575,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(unconfirmed(t.known())).toBe(false);
   });
 
-  it('GPT: the relay list changed just before the signed list is kept: it never becomes K, and nothing is sent', async () => {
+  it('the relay list changed just before the signed list is kept: it never becomes K, and nothing is sent', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
@@ -1590,7 +1590,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(pks(t.mark()!.tags)).toEqual([A.pk]);
   });
 
-  it('GPT: asked to send again, and a relay confirmed it before the press: “already saved”, nothing sent', async () => {
+  it('asked to send again, and a relay confirmed it before the press: “already saved”, nothing sent', async () => {
     const t = await uncertain();
     const plan = await t.app.prepareFollow(B.pk, 'follow', t.app.pairing);
     expect(plan.resend).toBe(true);
@@ -1599,7 +1599,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(t.sent).toHaveLength(1);
   });
 
-  it('Fable S8: the clock checked against the relays before the phone: a note from someone else in the last hour (by this clock) is enough; none, refused', async () => {
+  it('the clock checked against the relays before the phone: a note from someone else in the last hour (by this clock) is enough; none, refused', async () => {
     for (const notes of [[], [note(NOW - 4000)], [note(NOW - 60, me)], [{ ...note(NOW - 60), content: 'forged' }]]) {
       const t = tv();
       t.relays.notes = notes;
@@ -1615,7 +1615,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(await change(t, C.pk, 'follow')).toBe('followed');
   });
 
-  it('Fable S8: something from someone else checked this session within the hour (a live stream): no question asked', async () => {
+  it('something from someone else checked this session within the hour (a live stream): no question asked', async () => {
     const t = tv();
     t.relays.notes = [];
     t.relays.live = [liveEvent(host, { at: NOW - 600 })];
@@ -1625,7 +1625,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(t.relays.notesAsked).toBe(0);
   });
 
-  it('GPT: an unconfirmed change dated more than 10 minutes ahead (made while this TV’s clock was fast) is never sent again: dropped, as refused', async () => {
+  it('an unconfirmed change dated more than 10 minutes ahead (made while this TV’s clock was fast) is never sent again: dropped, as refused', async () => {
     const store = new Map<string, string>(), net = new Relays();
     const fast = tv({ store, net, now: NOW + 7200 });
     net.notes = [note(NOW + 7200 - 60)];
@@ -1656,7 +1656,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
     return t;
   }
 
-  it('GPT: two unconfirmed changes, a list crossing the first, then the first confirmed (either order): the conflict is settled, and the second can be sent again', async () => {
+  it('two unconfirmed changes, a list crossing the first, then the first confirmed (either order): the conflict is settled, and the second can be sent again', async () => {
     for (const order of ['crossed first', 'confirmed first']) {
       const t = await twoUncertain();
       const [first, second] = [t.sent[0]!.event, t.sent[1]!.event];
@@ -1675,7 +1675,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
     }
   });
 
-  it('GPT: three unconfirmed changes; a relay sending back this TV’s own first one is no conflict', async () => {
+  it('three unconfirmed changes; a relay sending back this TV’s own first one is no conflict', async () => {
     const t = await twoUncertain();
     await expect(change(t, D.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
     t.relays.startup = [t.sent[0]!.event];
@@ -1685,7 +1685,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect((await t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).resend).toBe(true);
   });
 
-  it('GPT: two changes in a row made while the clock was fast: each, sent again with the clock right, goes back in turn, to the list before both', async () => {
+  it('two changes in a row made while the clock was fast: each, sent again with the clock right, goes back in turn, to the list before both', async () => {
     const t = await twoUncertain(NOW + 7200);
     const fixed = tv({ store: t.store, net: t.relays });
     t.relays.notes = [note()];
@@ -1713,7 +1713,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
   }
   const NINE = Array.from({ length: 9 }, () => person());
 
-  it('GPT: eight changes waiting for a relay: a ninth is refused before the phone (nothing trimmed, nothing sent), and a list crossing the first still counts', async () => {
+  it('eight changes waiting for a relay: a ninth is refused before the phone (nothing trimmed, nothing sent), and a list crossing the first still counts', async () => {
     expect(MAX_CHAIN).toBe(8);
     const t = await waitingChanges(NINE.slice(0, 8));
     expect(waiting(t.known())).toBe(8);
@@ -1727,7 +1727,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect(t.known()!.conflict!.tags).toEqual([['p', A.pk], ['p', D.pk]]); // D kept, as the conflict to settle
   });
 
-  it('GPT: eight changes made while the clock was fast: sent again with the clock right, all eight go back, to [A]; then Follow works', async () => {
+  it('eight changes made while the clock was fast: sent again with the clock right, all eight go back, to [A]; then Follow works', async () => {
     const t = await waitingChanges(NINE.slice(0, 8), NOW + 7200);
     const fixed = tv({ store: t.store, net: t.relays });
     t.relays.notes = [note()];
@@ -1755,7 +1755,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect(depth).toBe(3); // the fourth, the third, and the second (confirmed): nothing under it
   });
 
-  it('GPT: the clock check counts nothing dated more than 10 minutes ahead (a note dated tomorrow, or a stream), and nothing by whoever is signed in now, even if seen before they signed in', async () => {
+  it('the clock check counts nothing dated more than 10 minutes ahead (a note dated tomorrow, or a stream), and nothing by whoever is signed in now, even if seen before they signed in', async () => {
     const t = tv();
     t.relays.notes = [note(NOW + 86_400)];
     t.relays.live = [liveEvent(host, { at: NOW + 86_400 })];
@@ -1783,7 +1783,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
 });
 
 describe('the follows row', () => {
-  it('GPT: after a change, an older list from a slower read never takes the row back', async () => {
+  it('after a change, an older list from a slower read never takes the row back', async () => {
     const t = tv();
     t.relays.startup = [follows([A], NOW - 100)];
     await t.app.start();
@@ -1890,7 +1890,7 @@ describe('accounts: Follow across a switch', () => {
     expect(t.known()!.list.tags).toEqual([['p', A.pk]]);
   });
 
-  it('signing out of an account that isn’t active waits for the active one’s change, and doesn’t stop it', async () => {
+  it('signing out of an account that isn’t active neither waits for the active one’s change nor stops it', async () => {
     const store = new Map<string, string>();
     let answer!: () => void;
     const held = { wait: new Promise<void>((r) => { answer = r; }) as Promise<void> | null };
@@ -1902,16 +1902,15 @@ describe('accounts: Follow across a switch', () => {
     const pending = change(t, host.pk, 'follow');
     await vi.waitFor(() => expect(t.asked).toHaveLength(1));
     const ofB = t.app.accounts.find((x) => x.pubkey === B.pk)!;
-    const out = t.app.forgetAccount(pairingId(ofB), t.app.pairing, t.app.accountsRev());
-    await new Promise((r) => setTimeout(r, 10));
-    expect(t.app.accounts.some((x) => x.pubkey === B.pk)).toBe(true); // waiting its turn
+    expect(await t.app.forgetAccount(pairingId(ofB), t.app.pairing, t.app.accountsRev())).toBe('signed-out'); // at once
+    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
     answer();
     expect(await pending).toBe('followed');
-    expect(await out).toBe('signed-out');
+    expect(t.sent).toHaveLength(1);
     expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
   });
 
-  it('GPT (d): Sign out asked during a Follow retry, the retry’s signature clears “Phone not answering”: the question still stands, and a confirm made stale by something else stops nothing', async () => {
+  it('Sign out asked during a Follow retry, the retry’s signature clears “Phone not answering”: the question still stands, and a confirm made stale by something else stops nothing', async () => {
     const store = new Map<string, string>();
     let answer!: () => void;
     const held = { wait: null as Promise<void> | null };
@@ -1941,32 +1940,6 @@ describe('accounts: Follow across a switch', () => {
     expect(t.sent).toHaveLength(1);
   });
 
-  it('GPT (e): one window, Follow at the phone; Sign out of B (waits its turn), then Sign out of A asked and confirmed meanwhile: the Follow publishes, B goes, and A’s question is refused without stopping anything', async () => {
-    const store = new Map<string, string>();
-    let answer!: () => void;
-    const held = { wait: null as Promise<void> | null };
-    const t = tv({ store, phone: async (tpl) => { if (held.wait) await held.wait; return finalizeEvent(structuredClone(tpl), me.sk); } });
-    await t.app.start();
-    t.relays.all([follows([A], NOW - 100)]);
-    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
-    expect(await t.app.switchTo(me.pk)).toBe('switched');
-    const mine = t.app.pairing!, ofB = pairingId(t.app.accounts.find((x) => x.pubkey === B.pk)!);
-    held.wait = new Promise((r) => { answer = r; });
-    const following = change(t, host.pk, 'follow');
-    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
-    const outB = t.app.forgetAccount(ofB, mine, t.app.accountsRev()); // waits for the Follow
-    await new Promise((r) => setTimeout(r, 5));
-    const outA = t.app.forgetAccount(mine, mine, t.app.accountsRev()); // asked and confirmed while B's waits
-    await new Promise((r) => setTimeout(r, 5));
-    answer();
-    expect(await following).toBe('followed');
-    expect(t.sent).toHaveLength(1);
-    expect(await outB).toBe('signed-out');
-    expect(await outA).toBe('changed'); // B's removal came first: asked before it, so asked again
-    expect(t.app.account?.pubkey).toBe(me.pk);
-    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
-  });
-
   it('two requests of this window in turn: a second still valid once the first is done goes ahead', async () => {
     const store = new Map<string, string>();
     const t = tv({ store, phone: async (tpl) => finalizeEvent(structuredClone(tpl), me.sk) });
@@ -1993,7 +1966,7 @@ describe('accounts: Follow across a switch', () => {
       ['sign-in, stale count', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: mine, rev: stale }), 'changed'],
       ['sign-in, another active pairing', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, undefined, { active: ofB, rev: t.app.accountsRev() }), 'changed'],
       ['sign-in, no longer wanted', () => t.app.signIn({ pubkey: C.pk, session: B_SESSION }, () => false), false],
-      ['sign-out, another pairing', () => t.app.signOut(ofB), 'changed'],
+      ['sign-out, another pairing', () => t.app.signOut(ofB, t.app.accountsRev()), 'changed'],
       ['sign-out, stale count', () => t.app.signOut(mine, stale), 'changed'],
       ['forget the active one, stale count', () => t.app.forgetAccount(mine, mine, stale), 'changed'],
       ['forget another, stale count', () => t.app.forgetAccount(ofB, mine, stale), 'changed'],
@@ -2114,7 +2087,7 @@ describe('the real reader, over fake sockets', () => {
     expect(t.asked).toHaveLength(0);
   });
 
-  it('GPT: two relays send [A] and EOSE, a third the newer [A, B] and then CLOSED: Follow C sends [A, B, C]', async () => {
+  it('two relays send [A] and EOSE, a third the newer [A, B] and then CLOSED: Follow C sends [A, B, C]', async () => {
     const a = follows([A], NOW - 500), ab = follows([A, B], NOW - 100);
     relaysAnswer({ [R[0]!]: [a, 'EOSE'], [R[1]!]: [a, 'EOSE'], [R[2]!]: [ab, 'CLOSED'], [SIGNER_RELAY]: [a, 'EOSE'] });
     const t = tv({ reader: reader() });
@@ -2123,7 +2096,7 @@ describe('the real reader, over fake sockets', () => {
     expect(pks(t.sent[0]!.event.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('GPT: a 65,386-character relay list is read in full, and the write relay it names (holding the newest list) is read', async () => {
+  it('a 65,386-character relay list is read in full, and the write relay it names (holding the newest list) is read', async () => {
     const padding = Array.from({ length: 1600 }, (_, i) => ['r', `wss://read${i}.example.org`, 'read']);
     const rl = relayList([...padding, ['r', 'wss://w.example.org']]);
     expect(JSON.stringify(rl).length).toBeGreaterThan(65_000);
@@ -2136,7 +2109,7 @@ describe('the real reader, over fake sockets', () => {
     expect(t.sent[0]!.relays).toContain('wss://w.example.org');
   });
 
-  it('GPT P1 #2, real reader: [A, B] then something unreadable from one relay: refused, and [A, B] recorded', async () => {
+  it('real reader: [A, B] then something unreadable from one relay: refused, and [A, B] recorded', async () => {
     const a = follows([A], NOW - 500), ab = follows([A, B], NOW - 100);
     FakeSocket.onSend = (ws, msg) => {
       if (msg[0] !== 'REQ') return;
@@ -2169,7 +2142,7 @@ describe('the real reader, over fake sockets', () => {
     await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(writeRelayAuth('wss://paid.example.org'));
   });
 
-  it('GPT P1 #3, real reader: a list cut off by the budget of all characters is a drop, not a quiet end', async () => {
+  it('real reader: a list cut off by the budget of all characters is a drop, not a quiet end', async () => {
     const big = follows(Array.from({ length: 50 }, () => person()), NOW - 100);
     FakeSocket.onSend = (ws, msg) => { if (msg[0] === 'REQ') queueMicrotask(() => { ws.receive(['EVENT', msg[1], big]); ws.receive(['EOSE', msg[1]]); }); };
     const r = await reader().query([R[0]!], [{ kinds: [3] }], { ...FOLLOW_READ, maxChars: 2000 });
@@ -2177,7 +2150,7 @@ describe('the real reader, over fake sockets', () => {
     expect(r.events).toEqual([]);
   });
 
-  it('GPT P1, real reader: 28 notices, or eight stale lists, before the newer one: the relay is cut off, which is a drop, so refused', async () => {
+  it('real reader: 28 notices, or eight stale lists, before the newer one: the relay is cut off, which is a drop, so refused', async () => {
     const stale = follows([A], NOW - 500), newer = follows([A, B], NOW - 50);
     for (const first of [Array<'NOTICE'>(28).fill('NOTICE'), Array.from({ length: 8 }, (_, i) => follows([A], NOW - 600 - i))]) {
       relaysAnswer({ ...Object.fromEntries(ALL.map((r) => [r, [stale, 'EOSE']])), [R[0]!]: [...first, newer, 'EOSE'] });
@@ -2212,7 +2185,7 @@ describe('the real reader, over fake sockets', () => {
     expect((await r.query([R[0]!], filter, { maxWaitMs: 500 })).dropped).toBe(0);
   });
 
-  it('GPT P1, real reader: Back after a relay sent [A, B] but before it finished: [A, B] is in K at once; the next Follow C keeps B', async () => {
+  it('real reader: Back after a relay sent [A, B] but before it finished: [A, B] is in K at once; the next Follow C keeps B', async () => {
     const newer = follows([A, B], NOW - 50);
     relaysAnswer(Object.fromEntries(ALL.map((r) => [r, [follows([A], NOW - 500), 'EOSE']])));
     const t = tv({ reader: reader() });
@@ -2355,7 +2328,7 @@ describe('the real publisher, over fake sockets', () => {
     expect(result.sent).toHaveLength(3);
   });
 
-  it('GPT: OK false with spaces in its JSON is a refusal all the same', async () => {
+  it('OK false with spaces in its JSON is a refusal all the same', async () => {
     const e = event();
     FakeSocket.onSend = (ws, msg) => { if (msg[0] === 'EVENT') queueMicrotask(() => ws.receive(` [ "OK" , "${e.id}" , false , "blocked: no" ] `)); };
     const stop = new AbortController();
