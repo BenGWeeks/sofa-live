@@ -127,14 +127,19 @@ describe('Artwork: a picture whose host never answers', () => {
   class FakeIO {
     static all: FakeIO[] = [];
     els = new Set<Element>();
-    cb: (entries: { target: Element; isIntersecting: boolean }[]) => void;
-    constructor(cb: FakeIO['cb']) { this.cb = cb; FakeIO.all.push(this); }
+    cb: (entries: { target: Element; isIntersecting: boolean; intersectionRatio: number }[]) => void;
+    options: IntersectionObserverInit | undefined;
+    constructor(cb: FakeIO['cb'], options?: IntersectionObserverInit) { this.cb = cb; this.options = options; FakeIO.all.push(this); }
     observe(el: Element) { this.els.add(el); }
     unobserve(el: Element) { this.els.delete(el); }
     disconnect() { this.els.clear(); }
     takeRecords() { return []; }
   }
-  const see = (el: Element | null, yes = true) => { for (const io of FakeIO.all) if (el && io.els.has(el)) io.cb([{ target: el, isIntersecting: yes }]); };
+  /** What the observer reports: in sight (some of it), out of sight, or just touching the edge (intersecting, no area). */
+  const see = (el: Element | null, yes: boolean | 'edge' = true) => {
+    const entry = yes === 'edge' ? { isIntersecting: true, intersectionRatio: 0 } : { isIntersecting: yes, intersectionRatio: yes ? 1 : 0 };
+    for (const io of FakeIO.all) if (el && io.els.has(el)) io.cb([{ target: el, ...entry }]);
+  };
   const wait = (n = 1) => { vi.advanceTimersByTime(n * LOAD_MS); flushSync(); };
   beforeEach(() => { vi.useFakeTimers(); FakeIO.all = []; vi.stubGlobal('IntersectionObserver', FakeIO); });
   const real = Element.prototype.getBoundingClientRect;
@@ -247,6 +252,21 @@ describe('Artwork: a picture whose host never answers', () => {
     see(img(), false);
     wait(10);
     expect(shown()).toBe(IMAGE);
+  });
+
+  it('only touching the edge of the view (intersecting, no area): not in sight; moving into view is, and the observer is set to say so', () => {
+    show(stream());
+    const el = img()!;
+    // A threshold above 0: the observer reports again when it moves from the edge into view.
+    const io = FakeIO.all.find((o) => o.els.has(el))!;
+    const thresholds = [io.options?.threshold ?? 0].flat();
+    expect(thresholds.some((t) => t > 0)).toBe(true);
+    see(el, 'edge');
+    wait(10);
+    expect(shown()).toBe(IMAGE);
+    see(el);
+    wait(2);
+    expect(shown()).toBe(THUMB);
   });
 
   it('off screen (a lazy picture not asked for yet): never slow for that', () => {

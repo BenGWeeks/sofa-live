@@ -51,7 +51,9 @@
   function deadline(el: HTMLImageElement, url: string) {
     let visible = false, before = false;
     const io = typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver((entries) => { for (const e of entries) visible = e.isIntersecting; })
+      // Touching the edge can count as intersecting with no area: only some of it in sight counts,
+      // and the small threshold makes the observer say so when it moves from the edge into view.
+      ? new IntersectionObserver((entries) => { for (const e of entries) visible = e.isIntersecting && e.intersectionRatio > 0; }, { threshold: [0, 0.01] })
       : null;
     io?.observe(el);
     let timer = setTimeout(function check() {
