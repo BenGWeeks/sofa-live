@@ -72,10 +72,12 @@ only. Nothing is posted, zapped or reacted to from the TV.
   any signing waiting on its phone and any dialog acting for it all stop, and the new one's
   follow list is read. Other windows follow the stored active account. A Sign out question, and
   Add account or Pair again, are bound to the account that was active when they opened (and
-  Pair again and Sign out to the account they act on): if another window has switched, signed
-  out, or removed it by the time you confirm or the phone answers, nothing is done and it says
-  "Signed-in account changed". Add account and Pair again close (and their code is cancelled)
-  at the first such change they see, even one undone since. A sign-out that has to wait for a
+  Pair again and Sign out to the account they act on), and record how many times the accounts
+  have changed on this TV. If the count has moved by the time you confirm or the phone's answer
+  is saved (checked under the lock), whatever happened meanwhile, even a switch undone since,
+  nothing is done and it says "Signed-in account changed". A "Phone not answering" mark counts
+  too: asking again is cheap. Add account and Pair again also close (and their code is
+  cancelled) at the first change they see. A sign-out that has to wait for a
   follow change to finish says "Signing out…" meanwhile. Settings → **Accounts** opens the same
   menu.
 - **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
@@ -453,7 +455,8 @@ Everything from a relay or a stream host is untrusted.
   that pairing (it only identifies the TV to your phone), your signer's public key and relays,
   whether posting is allowed, when it was last the active one, and whether its phone stopped
   answering. The active account is `sofa-live:account` (as it always was: an account signed in
-  before there were several is account 1, unchanged); all of them are `sofa-live:accounts`.
+  before there were several is account 1, unchanged); all of them are `sofa-live:accounts`;
+  `sofa-live:accounts-rev` counts the changes to them (a number, raised before each).
   Also whether this TV has told you follow lists are public, and two Follow records per person: K, the newest
   follow list it knows for you, in full (`sofa-live:follow-known:<key>`, with, while a change of
   this TV's is unconfirmed, the list it was made from and what K was before it), and the newest

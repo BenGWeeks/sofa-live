@@ -6,9 +6,9 @@
    * account whose phone stopped answering; its new session replaces the old, and its data stays
    * (a different person scanning it is added as a new account). Bound to the active pairing when
    * it opened and, for Pair again, to that account's pairing: on the first change seen (here or
-   * from another window), even one undone since, the code is cancelled and the dialog closes;
-   * and if storage has changed when the phone answers, the answer is dropped (checked again
-   * under the lock).
+   * from another window) the code is cancelled and the dialog closes. The guard is the accounts'
+   * change count, recorded when it opened: if it has moved by the time the answer is saved
+   * (checked under the lock), whatever happened meanwhile, the answer is dropped.
    */
   import { onMount, untrack } from 'svelte';
   import { ACCOUNTS_FULL, app, holds, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
@@ -26,11 +26,11 @@
   // What this dialog was opened for, fixed then: the active pairing and (Pair again) the one it replaces.
   const bound = untrack(() => {
     const target = again ? app.accounts.find((a) => a.pubkey === again) : undefined;
-    return { active: app.pairing, ...(target ? { target: pairingId(target) } : {}) };
+    return { active: app.pairing, rev: app.accountsRev(), ...(target ? { target: pairingId(target) } : {}) };
   });
   const title = $derived(again ? `Pair ${nameOf(again)} again` : app.account ? 'Add an account' : 'Sign in with Nostr');
   let gone = false;
-  /** Our own sign-in is being saved: the change it makes is not one to close for. */
+  /** Our own sign-in is being saved: the change it makes is not one to close early for (the count, checked under the lock, guards it). */
   let saving = false;
   $effect(() => {
     const ok = holds(bound, app.account, app.accounts);

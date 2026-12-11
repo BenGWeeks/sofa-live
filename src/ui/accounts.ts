@@ -25,13 +25,15 @@ export function pair(again?: string): void {
 
 /**
  * Sign out of `account`, asked first. The question is bound to the active pairing when it
- * opened (it closes if that changes), and on confirming both it and `account`'s pairing are
- * checked against storage: either changed, and nothing is done. The active one goes as sign-out
+ * opened (it closes if that changes), and on confirming the accounts' change count is checked
+ * against storage, under the lock: any change since it opened (even one undone), and nothing is
+ * done. The active one goes as sign-out
  * does; another is only taken off this TV's list.
  */
 export function askSignOut(account: Account): void {
   const pairing = pairingId(account);
   const opening = app.pairing;
+  const rev = app.accountsRev();
   const active = pairing === opening;
   const name = nameOf(account.pubkey);
   const others = app.accounts.some((a) => a.pubkey !== account.pubkey);
@@ -40,7 +42,7 @@ export function askSignOut(account: Account): void {
     : 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.';
   app.router.closeDialog(() => app.router.openDialog({
     kind: 'confirm', title: `Sign out of ${name}?`, confirmLabel: 'Sign out', danger: true, body,
-    onConfirm: () => sayHowSignOutWent(app.forgetAccount(pairing, opening), name),
+    onConfirm: () => sayHowSignOutWent(app.forgetAccount(pairing, opening, rev), name),
     pairing: opening,
   }));
 }

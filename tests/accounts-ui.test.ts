@@ -37,7 +37,7 @@ vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
 });
 
 import { ACCOUNTS_FULL, resetApp, SLOW_SIGN_OUT_MS, type LiveApp } from '../src/lib/app.svelte.ts';
-import { ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, ACCOUNTS_REV_KEY, bumpAccountsRev, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
 import { fakeFactory } from './fake-hls.ts';
@@ -53,7 +53,7 @@ const storage = () => ({ getItem: (k: string) => store.get(k) ?? null, setItem: 
 
 /** The TV, with these accounts paired (the first active). */
 async function start(accounts: PairedAccount[]) {
-  store = new Map();
+  store = new Map([[ACCOUNTS_REV_KEY, '5']]); // changed before: a question records the count it opens at, not 0
   saveAccounts(storage(), accounts);
   store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: accounts[0]!.pubkey, pairedAt: accounts[0]!.pairedAt, session: accounts[0]!.session, approvedAt: null }));
   app = resetApp({
@@ -307,6 +307,95 @@ describe('the account menu', () => {
     await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
     await new Promise((r) => setTimeout(r, SLOW_SIGN_OUT_MS + 20));
     expect(toasts()).not.toContain('Signing out…');
+  });
+
+  /** Another window's change of accounts, as #changeAccounts writes it: the count raised, then the accounts. */
+  function elsewhere(active: PairedAccount | null, list?: PairedAccount[], tell = true) {
+    bumpAccountsRev(storage());
+    if (list) saveAccounts(storage(), list);
+    if (active) store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: active.pubkey, pairedAt: active.pairedAt, session: active.session, approvedAt: active.approvedAt }));
+    else store.delete(ACCOUNT_KEY);
+    if (tell) window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    flushSync();
+  }
+
+  /** The phone answers at once, but the save waits: a follow change (another window's) holds the active account's lock. */
+  async function answeredWhileLocked(pk: string, open: () => void) {
+    let release!: () => void;
+    const held = locks.request(`sofa-live-follow:${pk}`, () => new Promise<void>((r) => { release = r; }));
+    open();
+    await vi.waitFor(() => expect(locks.asked.filter((n) => n === `sofa-live-follow:${pk}`).length).toBeGreaterThan(1)); // the save is waiting its turn
+    return async () => { release(); await held; };
+  }
+
+  it('GPT (c): Pair again for Bob, the phone answers while the save waits, and another window goes Alice → Bob → Alice: the answer is dropped', async () => {
+    const A = entry(alice.pk, '1'), B = entry(bob.pk, '2', { silent: true });
+    await start([A, B]);
+    await openMenu();
+    scannedBy = bob.pk;
+    const release = await answeredWhileLocked(alice.pk, () => click($('account-pair-again-1')));
+    elsewhere(B);
+    elsewhere(A);
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
+    await release();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).find((a) => a.pubkey === bob.pk)).toMatchObject({ session: session('2'), silent: true });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('GPT (c): Add account, Bob’s phone answers while the save waits, and another window switches to Bob then signs Bob out: Bob isn’t brought back', async () => {
+    const A = entry(alice.pk, '1'), B = entry(bob.pk, '2');
+    await start([A, B]);
+    await openMenu();
+    scannedBy = bob.pk;
+    const release = await answeredWhileLocked(alice.pk, () => click($('account-add')));
+    elsewhere(B);
+    elsewhere(A, [A]);
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(alice.pk));
+    await release();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
+  });
+
+  it('our own save, waiting for the lock with nothing changed meanwhile, is kept and says so', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    const release = await answeredWhileLocked(alice.pk, () => click($('account-add')));
+    await release();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed in as Erin'));
+    expect(app.account?.pubkey).toBe(erin.pk);
+    expect(toasts()).not.toContain('Signed-in account changed');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('“Sign out of Bob?” made stale by a round trip in another window (Alice → Bob → Alice, not yet heard here): refused, Bob stays', async () => {
+    const A = entry(alice.pk, '1'), B = entry(bob.pk, '2');
+    await start([A, B]);
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    elsewhere(B, undefined, false);
+    elsewhere(A, undefined, false);
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
+  });
+
+  it('“Sign out of Alice?” (the active one) made stale the same way: refused, Alice stays', async () => {
+    const A = entry(alice.pk, '1'), B = entry(bob.pk, '2');
+    await start([A, B]);
+    await openMenu();
+    click($('account-sign-out'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Alice?'));
+    elsewhere(B, undefined, false);
+    elsewhere(A, undefined, false);
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
   });
 
   it('GPT: “Sign out of Bob?” asked while Alice was active, and Bob is switched to before it is confirmed: nothing is done', async () => {

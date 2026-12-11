@@ -1902,7 +1902,7 @@ describe('accounts: Follow across a switch', () => {
     const pending = change(t, host.pk, 'follow');
     await vi.waitFor(() => expect(t.asked).toHaveLength(1));
     const ofB = t.app.accounts.find((x) => x.pubkey === B.pk)!;
-    const out = t.app.forgetAccount(pairingId(ofB), t.app.pairing);
+    const out = t.app.forgetAccount(pairingId(ofB), t.app.pairing, t.app.accountsRev());
     await new Promise((r) => setTimeout(r, 10));
     expect(t.app.accounts.some((x) => x.pubkey === B.pk)).toBe(true); // waiting its turn
     answer();

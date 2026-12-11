@@ -18,7 +18,7 @@ import { followFilter, followsOf } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { ACCOUNT_KEY, ACCOUNTS_KEY, loadAccount, loadAccounts, MAX_ACCOUNTS, pairingId, PhoneSilent, publishToRelays, samePairing, saveAccount, saveAccounts, signedAsAsked, signOnPhone, type Account, type PairedAccount, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, bumpAccountsRev, loadAccount, loadAccountsRev, loadAccounts, MAX_ACCOUNTS, pairingId, PhoneSilent, publishToRelays, samePairing, saveAccount, saveAccounts, signedAsAsked, signOnPhone, type Account, type PairedAccount, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
 import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from './settings.ts';
 import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
@@ -118,8 +118,11 @@ export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutRe
 /** What #changeAccounts writes: the accounts to keep, and the one made active (null: none). */
 interface AccountsChange { list: PairedAccount[]; active: Account | null }
 const isChange = (v: unknown): v is AccountsChange => typeof v === 'object' && v !== null && 'list' in v;
-/** What a dialog was opened for: the active pairing then (null: none) and, if any, the pairing it acts on. */
-export interface PairingBound { active: string | null; target?: string }
+/**
+ * What a dialog was opened for: the active pairing then (null: none), if any the pairing it acts
+ * on, and the accounts' change count then (see ACCOUNTS_REV_KEY).
+ */
+export interface PairingBound { active: string | null; target?: string; rev: number }
 /** Still so: the same active pairing, and the target still paired (as it was). */
 export const holds = (bound: PairingBound, active: Account | null, list: Account[]): boolean =>
   (active ? pairingId(active) : null) === bound.active && (bound.target === undefined || list.some((a) => pairingId(a) === bound.target));
@@ -452,11 +455,11 @@ export class LiveApp {
    */
   async signIn({ pubkey, session }: Paired, wanted: () => boolean = () => true, bound?: PairingBound): Promise<boolean | 'full' | 'changed'> {
     this.reconcileAccount();
-    if (bound && !holds(bound, this.account, this.accounts)) return 'changed'; // nothing stopped for an answer that is dropped
+    if (bound && !this.#unchanged(bound, this.account, this.accounts)) return 'changed'; // nothing stopped for an answer that is dropped
     this.#stopSigning();
     const done = await this.#changeAccounts<false | 'full' | 'changed'>((active, list) => {
       if (!wanted()) return false;
-      if (bound && !holds(bound, active, list)) return 'changed';
+      if (bound && !this.#unchanged(bound, active, list)) return 'changed'; // the guard: storage, under the lock
       const i = list.findIndex((a) => a.pubkey === pubkey);
       if (i < 0 && list.length >= MAX_ACCOUNTS) return 'full' as const;
       const account: Account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
@@ -512,6 +515,8 @@ export class LiveApp {
       try { list = loadAccounts(this.storage); } catch { return 'not-saved'; }
       const next = decide(active, list);
       if (!isChange(next)) return next as R;
+      // Counted first: a change that then fails only makes open questions ask again.
+      if (!bumpAccountsRev(this.storage)) return 'not-saved';
       if (!saveAccounts(this.storage, next.list)) return 'not-saved';
       if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); return 'not-saved'; }
       this.#take(next.active);
@@ -525,6 +530,16 @@ export class LiveApp {
       if (done !== AGAIN) return done;
     }
     return 'not-saved';
+  }
+
+  /** The accounts' change count as stored, for a question to record when it opens (NaN: unreadable). */
+  accountsRev(): number {
+    return loadAccountsRev(this.storage);
+  }
+
+  /** Nothing has changed since `bound` was taken: the same pairings, and the change count not moved (even by a change undone since). */
+  #unchanged(bound: PairingBound, active: Account | null, list: Account[]): boolean {
+    return holds(bound, active, list) && loadAccountsRev(this.storage) === bound.rev;
   }
 
   /** Larger than any account's, so the one made active now is the most recently used. */
@@ -561,13 +576,14 @@ export class LiveApp {
    * be signed out (a restart would sign back in), and the account stays as it is. Signing out
    * always wins: it is never undone by an older write.
    */
-  async signOut(pairing?: string | null): Promise<SignOutResult> {
+  async signOut(pairing?: string | null, rev?: number): Promise<SignOutResult> {
     this.#stopSigning();
     this.reconcileAccount();
     if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
     // A follow change under way (in any window) finishes or stops before the account is forgotten.
     const done = await this.#changeAccounts<'changed'>((active, list) => {
       if (pairing !== undefined && !(active && pairingId(active) === pairing)) return 'changed' as const;
+      if (rev !== undefined && loadAccountsRev(this.storage) !== rev) return 'changed' as const; // anything since the question opened
       if (!active) return { list, active: null };
       const rest = list.filter((a) => a.pubkey !== active.pubkey);
       const next = rest.reduce<PairedAccount | null>((m, a) => (!m || a.usedAt > m.usedAt ? a : m), null);
@@ -578,17 +594,19 @@ export class LiveApp {
   }
 
   /**
-   * Sign out of a paired account, as its confirmation asked: `pairing` is that account's, and
-   * `opening` the active pairing when it was shown (null: none). Either changed since (another
-   * window switched, signed out, or paired it again): nothing is done ('changed'). The active one
+   * Sign out of a paired account, as its confirmation asked: `pairing` is that account's,
+   * `opening` the active pairing when it was shown (null: none), and `rev` the accounts' change
+   * count then. Any change since (another window switched, signed out, or paired it again, even
+   * if undone since): nothing is done ('changed'). The active one
    * goes as signOut does; another is only taken off the list, in turn with any account change
    * (the active account's follow change is waited for, not stopped).
    */
-  async forgetAccount(pairing: string, opening: string | null): Promise<SignOutResult> {
+  async forgetAccount(pairing: string, opening: string | null, rev: number): Promise<SignOutResult> {
     this.reconcileAccount(); // what is stored is shown, whatever is decided
-    if (pairing === opening) return this.signOut(pairing); // checks the active pairing is still it
+    if (pairing === opening) return this.signOut(pairing, rev); // checks the active pairing is still it, and the count
     const done = await this.#changeAccounts<'changed'>((active, list) => {
       if ((active ? pairingId(active) : null) !== opening) return 'changed';
+      if (loadAccountsRev(this.storage) !== rev) return 'changed'; // anything since the question opened, even undone
       const gone = list.find((a) => pairingId(a) === pairing);
       if (!gone) return 'changed';
       return { list: list.filter((a) => a !== gone), active };
@@ -603,7 +621,8 @@ export class LiveApp {
       const i = list.findIndex((a) => samePairing(a, account));
       if (i < 0 || list[i]!.silent === silent) return;
       const next = list.map((a, j) => (j === i ? { ...a, silent } : a));
-      if (saveAccounts(this.storage, next)) this.accounts = next;
+      // Counted too (every write of the list is): a Pair again or Sign out open then asks again.
+      if (bumpAccountsRev(this.storage) && saveAccounts(this.storage, next)) this.accounts = next;
     } catch { /* storage can't be read: the message still says it */ }
   }
 

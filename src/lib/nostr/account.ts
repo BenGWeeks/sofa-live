@@ -140,6 +140,29 @@ export function loadAccounts(storage: Pick<Storage, 'getItem'>): PairedAccount[]
   return list;
 }
 
+/**
+ * How many times the accounts have changed on this TV: raised before every change of the list or
+ * the active account, in any window. A question asked for an account (Sign out, Add account, Pair
+ * again) records it when it opens, and is refused if it has moved by the time it is acted on
+ * (checked under the lock): even a change undone since (A, then B, then A again) counts.
+ */
+export const ACCOUNTS_REV_KEY = 'sofa-live:accounts-rev';
+
+/** The count as stored (0: none yet). NaN if storage can't be read: then nothing matches it. */
+export function loadAccountsRev(storage: Pick<Storage, 'getItem'>): number {
+  let text: string | null;
+  try { text = storage.getItem(ACCOUNTS_REV_KEY); } catch { return NaN; }
+  const n = Number(text ?? 0);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+/** Raise the count. False if storage refused (or couldn't be read): then nothing else is written. */
+export function bumpAccountsRev(storage: Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  const n = loadAccountsRev(storage);
+  if (Number.isNaN(n)) return false;
+  try { storage.setItem(ACCOUNTS_REV_KEY, String(n + 1)); return true; } catch { return false; }
+}
+
 /** Save the list (none: removed). False if storage refused. */
 export function saveAccounts(storage: Pick<Storage, 'setItem' | 'removeItem'>, list: PairedAccount[]): boolean {
   try {

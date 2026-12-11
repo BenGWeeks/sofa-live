@@ -12,7 +12,7 @@ vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false, FOLLO
 
 import { LiveApp, NotAllowed, PairingChanged } from '../src/lib/app.svelte.ts';
 import {
-  ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, MAX_ACCOUNTS, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts, signOnPhone, type Account, type PublishOptions, type SavedSession,
+  ACCOUNT_KEY, ACCOUNTS_KEY, ACCOUNTS_REV_KEY, loadAccounts, MAX_ACCOUNTS, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts, signOnPhone, type Account, type PublishOptions, type SavedSession,
 } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
@@ -29,11 +29,11 @@ const ACCOUNT_A: Account = { pubkey: a.pk, pairedAt: 1, session: session('1'), a
 /** Storage shared by every window of the app, as localStorage is; writes to `refuse`d keys fail. */
 function shared(active: Account | null = ACCOUNT_A) {
   const m = new Map<string, string>(active ? [[ACCOUNT_KEY, JSON.stringify(active)]] : []);
-  const refused = new Set<string>();
+  const refused = new Set<string>(), unreadable = new Set<string>();
   return {
-    m, refused,
+    m, refused, unreadable,
     storage: {
-      getItem: (k: string) => m.get(k) ?? null,
+      getItem: (k: string) => { if (unreadable.has(k)) throw new Error('SecurityError'); return m.get(k) ?? null; },
       setItem: (k: string, v: string) => { if (refused.has(k)) throw new Error('QuotaExceededError'); m.set(k, v); },
       removeItem: (k: string) => { if (refused.has(k)) throw new Error('QuotaExceededError'); m.delete(k); },
     },
@@ -202,10 +202,10 @@ describe('add, switch and sign out', () => {
     expect(tv.app.approve(tv.app.pairing)).toBe('approved');
     tv.phone.mode = 'wait';
     const pending = tv.app.sign(chat(), tv.app.pairing).catch((err: unknown) => err);
-    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing)).toBe('signed-out');
+    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing, tv.app.accountsRev())).toBe('signed-out');
     expect(tv.app.account?.pubkey).toBe(b.pk);
     expect(stored(store).map((x) => x.pubkey)).toEqual([b.pk]);
-    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing)).toBe('changed'); // already gone
+    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing, tv.app.accountsRev())).toBe('changed'); // already gone
     expect(await Promise.race([pending, new Promise((r) => setTimeout(() => r('still waiting'), 10))])).toBe('still waiting');
   });
 
@@ -241,7 +241,7 @@ describe('add, switch and sign out', () => {
     const pairingOfB = pairingId(tv.app.accounts.find((x) => x.pubkey === b.pk)!);
     let release!: () => void;
     const held = locks.request(`sofa-live-follow:${a.pk}`, () => new Promise<void>((r) => { release = r; }));
-    const out = tv.app.forgetAccount(pairingOfB, opening);
+    const out = tv.app.forgetAccount(pairingOfB, opening, tv.app.accountsRev());
     await new Promise((r) => setTimeout(r, 5));
     store.m.set(ACCOUNT_KEY, JSON.stringify({ pubkey: b.pk, pairedAt: NOW, session: session('2'), approvedAt: null }));
     release();
@@ -256,7 +256,7 @@ describe('add, switch and sign out', () => {
     const tv = windowOf(store, locks);
     await tv.app.start();
     await tv.app.signIn(paired(b, '2'));
-    const bound = { active: tv.app.pairing, target: pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!) };
+    const bound = { active: tv.app.pairing, rev: tv.app.accountsRev(), target: pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!) };
     let release!: () => void;
     const held = locks.request(`sofa-live-follow:${b.pk}`, () => new Promise<void>((r) => { release = r; }));
     const answer = tv.app.signIn(paired(a, '7'), undefined, bound);
@@ -275,7 +275,7 @@ describe('add, switch and sign out', () => {
     tv.phone.mode = 'wait';
     const pending = tv.app.sign(chat(), tv.app.pairing).catch((err: unknown) => err);
     await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
-    expect(await tv.app.signIn(paired(b, '2'), undefined, { active: 'someone-else' })).toBe('changed');
+    expect(await tv.app.signIn(paired(b, '2'), undefined, { active: 'someone-else', rev: tv.app.accountsRev() })).toBe('changed');
     expect(await Promise.race([pending, new Promise((r) => setTimeout(() => r('still waiting'), 10))])).toBe('still waiting');
     expect(tv.app.account?.pubkey).toBe(a.pk);
   });
@@ -300,7 +300,7 @@ describe('add, switch and sign out', () => {
     const old = pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!);
     await tv.app.signIn(paired(a, '4')); // A paired again, active
     await tv.app.switchTo(b.pk);
-    expect(await tv.app.forgetAccount(old, tv.app.pairing)).toBe('changed');
+    expect(await tv.app.forgetAccount(old, tv.app.pairing, tv.app.accountsRev())).toBe('changed');
     expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
   });
 });
@@ -354,8 +354,53 @@ describe('storage that won’t take it', () => {
     const before = new Map(store.m);
     store.refused.add(ACCOUNT_KEY);
     expect(await tv.app.switchTo(a.pk)).toBe('not-saved');
+    // Only the change count moved (raised first): questions open now ask again, and that's all.
+    expect(Number(store.m.get(ACCOUNTS_REV_KEY))).toBe(Number(before.get(ACCOUNTS_REV_KEY)) + 1);
+    store.m.set(ACCOUNTS_REV_KEY, before.get(ACCOUNTS_REV_KEY)!);
     expect(store.m).toEqual(before);
     expect(tv.app.account?.pubkey).toBe(b.pk);
+  });
+
+  it('a change count that can’t be read: questions are refused (nothing matches it), and nothing can be changed', async () => {
+    const store = shared();
+    const tv = windowOf(store);
+    await tv.app.start();
+    await tv.app.signIn(paired(b, '2'));
+    const pairingOfA = pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!);
+    store.unreadable.add(ACCOUNTS_REV_KEY);
+    const rev = tv.app.accountsRev();
+    expect(rev).toBeNaN();
+    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing, rev)).toBe('changed');
+    expect(await tv.app.signIn(paired(c, '3'), undefined, { active: tv.app.pairing, rev })).toBe('changed');
+    expect(await tv.app.switchTo(a.pk)).toBe('not-saved');
+    expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
+  });
+
+  it('a “Phone not answering” mark counts as a change: a Sign out question open meanwhile asks again', async () => {
+    const store = shared();
+    const tv = windowOf(store);
+    await tv.app.start();
+    await tv.app.signIn(paired(b, '2'));
+    await tv.app.switchTo(a.pk);
+    const pairingOfB = pairingId(tv.app.accounts.find((x) => x.pubkey === b.pk)!);
+    const opening = tv.app.pairing, rev = tv.app.accountsRev();
+    tv.phone.mode = 'silent';
+    await expect(tv.app.sign(chat(), tv.app.pairing)).rejects.toBeInstanceOf(PhoneSilent);
+    expect(tv.app.accountsRev()).toBe(rev + 1);
+    expect(await tv.app.forgetAccount(pairingOfB, opening, rev)).toBe('changed');
+    expect(await tv.app.forgetAccount(pairingOfB, opening, tv.app.accountsRev())).toBe('signed-out');
+  });
+
+  it('the change count storage refuses: not saved, and nothing else is written', async () => {
+    const store = shared();
+    const tv = windowOf(store);
+    await tv.app.start();
+    await vi.waitFor(() => expect(tv.app.follows).not.toBeNull()); // its follow list read (and kept) first
+    const before = new Map(store.m);
+    store.refused.add(ACCOUNTS_REV_KEY);
+    expect(await tv.app.signIn(paired(b, '2'))).toBe(false);
+    expect(store.m).toEqual(before);
+    expect(tv.app.account?.pubkey).toBe(a.pk);
   });
 
   it('a list storage refuses: Add account is not saved, and the active account stays', async () => {
