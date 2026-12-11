@@ -119,8 +119,10 @@ list. Other apps that get this wrong wipe people's lists. Sofa Live changes it l
 5. **One change at a time:** a lock in this TV's storage (expiring after 3 minutes) lets only one
    window change your list at once; another window gets "A follow change is already under way".
 6. **Your phone signs it:** before asking, it checks the request and answer fit what NIP-46
-   carries (about 530 people, fewer with relay hints; a bigger list is refused as too big to
-   sign, before your phone is asked). What comes back must be exactly that list, from you, or it
+   carries: NIP-44's 65,535-byte limit, which is about 850 people (about 630 if every entry
+   carries a relay hint, fewer still with petnames). A bigger list is refused as "too big to
+   sign through your phone", before your phone is asked. Only the connection to your phone takes
+   messages that big; everything else this TV reads keeps its 64,000-character limit. What comes back must be exactly that list, from you, or it
    is not sent. It needs no "Allow posting": the question in step 3, and your phone's own
    prompt, are the consent, each time. If your phone refuses, it says so, and suggests signing
    out and in again on your phone if it keeps refusing.
@@ -134,6 +136,17 @@ list. Other apps that get this wrong wipe people's lists. Sofa Live changes it l
 A sign-out or account change at any point (while reading, while your phone asks, or while it is
 sending) stops it: nothing more is sent, and nothing is said about it for the old account.
 Leaving the player after you confirm doesn't stop it: the change you confirmed is finished.
+
+Two limits, accepted as they are:
+
+- **Your own relays count too.** The relays you write to are asked along with the configured
+  ones, and nearly all of them must answer. If one of your relays is down (or two, with more
+  relays), Follow says it couldn't load your list and changes nothing. That is the safe way
+  round, but it means Follow can refuse more often than you'd expect; try again later.
+- **One gap remains.** One relay is allowed to miss the read (when there are three or more).
+  If that relay is the only one holding your newest list, and this TV has never seen that list
+  (you changed it in another app, and its newest copy reached only that relay), the change is
+  made to the older list the other relays have, and the newer one's change is lost.
 
 Both need you signed in, and **Allow posting** said once on the TV (Settings, or the first
 time): posts on Nostr are public and permanent. That approval belongs to the pairing: a new

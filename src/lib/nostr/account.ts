@@ -121,6 +121,19 @@ export const PAIRING_MAX_CHARS = 400_000;
 /** The relays a pairing uses: the first few configured. */
 export const PAIRING_RELAYS = 3;
 
+/** NIP-44's largest message (bytes of plaintext), as signers implement it. */
+export const NIP44_MAX_BYTES = 65_535;
+/** The characters of a NIP-46 message's encrypted content for `bytes` of plaintext: base64 of version, nonce, length, padded text and MAC. */
+export const encryptedChars = (bytes: number): number => 4 * Math.ceil((1 + 32 + 2 + nip44.v2.utils.calcPaddedLen(bytes) + 32) / 3);
+/** The kind 24133 event around that content, inside a relay's ["EVENT", sub, …] message (generous). */
+export const NIP46_WRAPPING_CHARS = 1000;
+/**
+ * The most one relay message may be while the phone signs: the largest answer NIP-44 can carry
+ * (a follow list of about 850 people). Only the signing pool takes this much; every other
+ * reader keeps MAX_MESSAGE_CHARS. Three relays sending it once each is still within PAIRING_MAX_CHARS.
+ */
+export const PHONE_MESSAGE_CHARS = encryptedChars(NIP44_MAX_BYTES) + NIP46_WRAPPING_CHARS;
+
 export interface PairingPool {
   pool: AbstractSimplePool;
   /** Close every connection the pool has made, and any it is making. */
@@ -132,7 +145,14 @@ export interface PairingPool {
  * budget (or one message too big, or not text), `onOverBudget` is called and the caller closes it.
  * `WS`: tests give a fake.
  */
-export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, onSend?: (url: string, data: string) => void): PairingPool {
+export interface PoolOptions {
+  /** Told of everything sent (publishing: which relays the event went to). */
+  onSend?: (url: string, data: string) => void;
+  /** The most one message may be (default MAX_MESSAGE_CHARS; the signing pool takes PHONE_MESSAGE_CHARS). */
+  maxMessageChars?: number;
+}
+
+export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
   const allowed = new Set(relays.filter(relayAllowed).map((r) => normalizeURL(r)));
   const sockets = new Set<WebSocket>();
   let messages = 0, chars = 0, over = false, closed = false;
@@ -157,7 +177,7 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
         if (over || closed) { m.stopImmediatePropagation(); return; }
         const size = typeof m.data === 'string' ? m.data.length : Infinity;
         chars += Math.max(64, size);
-        if (size > MAX_MESSAGE_CHARS || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); }
+        if (size > maxMessageChars || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); }
       });
     }
   }
@@ -323,7 +343,7 @@ export const signOnPhone: PhoneSigner = async (account, template, { relays, sign
   const stop = () => abort.abort(signal?.reason instanceof Error ? signal.reason : new PairingCancelled('Cancelled'));
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
   const timer = setTimeout(() => abort.abort(new PairingCancelled('No answer from your phone')), timeoutMs);
-  const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS);
+  const { pool, close } = pairingPool(use, () => abort.abort(new PairingOverBudget('The relays sent too much')), WS, { maxMessageChars: PHONE_MESSAGE_CHARS });
   const signer = BunkerSigner.fromBunker(hexToBytes(session.clientSecret), { pubkey: session.bunker.pubkey, relays: use, secret: null }, { pool, timeout: timeoutMs });
   try {
     const event = await untilAborted(signer.signEvent(template), abort.signal);
@@ -365,7 +385,7 @@ export const publishToRelays: Publisher = async (event, relays, { signal, WS } =
   const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
   const result = () => ({ ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))) });
   if (signal?.aborted) return { ok: [], failed: targets, sent: [] };
-  const { pool, close } = pairingPool(targets, () => close(), WS, sentBy);
+  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy });
   const stopped = new Promise<void>((resolve) => signal?.addEventListener('abort', () => { close(); resolve(); }, { once: true }));
   try {
     const each = pool.publish(targets, event, { maxWait: 10_000 }).map((p, i) => p.then(() => { ok.push(targets[i]!); }, () => { failed.push(targets[i]!); }));

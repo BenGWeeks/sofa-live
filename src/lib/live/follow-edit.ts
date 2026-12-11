@@ -17,9 +17,9 @@
  * - One change at a time per person, across this TV's windows (a lock in storage, with expiry).
  */
 import type { Event, EventTemplate } from 'nostr-tools/pure';
-import { v2 as nip44 } from 'nostr-tools/nip44';
 import { normalizeURL } from 'nostr-tools/utils';
-import { MAX_MESSAGE_CHARS, relayAllowed } from '../nostr/reader.ts';
+import { NIP44_MAX_BYTES } from '../nostr/account.ts';
+import { relayAllowed } from '../nostr/reader.ts';
 
 export const FOLLOW_LIST_KIND = 3;
 /** NIP-65: the person's own relays, and which they write to. */
@@ -92,28 +92,21 @@ export function writeRelays(events: Event[], user: string, verify: (e: Event) =>
   return uniqueRelays(writes).slice(0, MAX_WRITE_RELAYS);
 }
 
-/** NIP-44's largest message (in bytes), as signers implement it. */
-export const NIP44_MAX_BYTES = 65_535;
 const utf8 = (s: string): number => new TextEncoder().encode(s).length;
-/** An encrypted NIP-46 message's content: base64 of version, nonce, length, padded text and MAC. */
-const encryptedChars = (bytes: number): number => 4 * Math.ceil((1 + 32 + 2 + nip44.utils.calcPaddedLen(bytes) + 32) / 3);
-/** A kind 24133 event around that content, inside a relay's ["EVENT", sub, …] message (generous). */
-const WRAPPING_CHARS = 600;
 
 /**
- * Would asking the phone to sign this, and its answer, fit what NIP-46 and this TV's signing
- * connection take? The request and the answer must each be within NIP-44's limit, and the answer,
- * as the relay sends it, within the most one message may be (MAX_MESSAGE_CHARS). Checked before
- * the phone is asked, so a list too big to sign is refused plainly.
+ * Would asking the phone to sign this, and its answer, fit what NIP-46 carries? The request and
+ * the answer must each be within NIP-44's limit (about 850 people, fewer with relay hints or
+ * petnames). The signing connection takes any answer within that limit (PHONE_MESSAGE_CHARS is
+ * worked out from it). Checked before the phone is asked, so a list too big to sign is refused
+ * plainly.
  */
 export function fitsPhoneSigning(template: EventTemplate, pubkey: string): boolean {
   const id = 'x'.repeat(64);
   const request = JSON.stringify({ id, method: 'sign_event', params: [JSON.stringify({ ...template, pubkey })] });
   const signed = { ...template, pubkey, id: '0'.repeat(64), sig: '0'.repeat(128) };
   const answer = JSON.stringify({ id, result: JSON.stringify(signed) });
-  const answerBytes = utf8(answer), requestBytes = utf8(request);
-  if (requestBytes > NIP44_MAX_BYTES || answerBytes > NIP44_MAX_BYTES) return false;
-  return encryptedChars(answerBytes) + WRAPPING_CHARS <= MAX_MESSAGE_CHARS;
+  return utf8(request) <= NIP44_MAX_BYTES && utf8(answer) <= NIP44_MAX_BYTES;
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;

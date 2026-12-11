@@ -7,15 +7,17 @@
  * phone and publishing are fakes (or the real reader and publisher over fake sockets): nothing
  * is posted.
  */
-import { finalizeEvent, type Event, type EventTemplate } from 'nostr-tools/pure';
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event, type EventTemplate } from 'nostr-tools/pure';
+import * as nip44 from 'nostr-tools/nip44';
+import { bytesToHex } from 'nostr-tools/utils';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUSY, CHANGED_MEANWHILE, FollowRefused, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_RELAY_LIST, NOT_IN_FULL, NOT_SENT, NotAllowed, OLDER_THAN_SEEN, PairingChanged, TOO_BIG } from '../src/lib/app.svelte.ts';
 import {
   changedTags, dropLock, fitsPhoneSigning, followLockKey, followListTemplate, followMarkKey, listAge, loadMark, LOCK_S, newestFollowList, olderThanMark, raiseMark, takeLock, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
-import { ACCOUNT_KEY, publishToRelays, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
-import { signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
+import { ACCOUNT_KEY, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
+import { MAX_MESSAGE_CHARS, signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
 import { FakeSocket } from './fake-socket.ts';
 import { NOW, person } from './fixtures.ts';
@@ -38,6 +40,12 @@ const RELAY_JSON = '{"wss://a.example.org":{"read":true,"write":true}}';
 const list = (tags: string[][], at: number, content = RELAY_JSON, by = me) => finalizeEvent({ kind: 3, created_at: at, tags, content }, by.sk);
 const relayList = (tags: string[][], at = NOW - 100, by = me) => finalizeEvent({ kind: 10002, created_at: at, tags, content: '' }, by.sk);
 const manyFollows = (n: number) => Array.from({ length: n }, (_, i) => ['p', i.toString(16).padStart(64, '0')]);
+/** The most people a follow list (of plain p tags) may have and still be signed through the phone. */
+const LARGEST = (() => {
+  let n = 500;
+  while (fitsPhoneSigning(followListTemplate({ created_at: NOW - 100, content: '' }, manyFollows(n + 1), NOW), me.pk)) n++;
+  return n;
+})();
 
 describe('the newest list', () => {
   it('by created_at, then the lower id; signed, and theirs only', () => {
@@ -103,13 +111,14 @@ describe('the pieces', () => {
     expect(writeRelays([relayList(Array.from({ length: 30 }, (_, i) => ['r', `wss://r${i}.example.org`]))], me.pk, signedEvent)).toHaveLength(8);
   });
 
-  it('what the phone can sign: a small list fits; a list too big for NIP-46 doesn’t', () => {
-    expect(fitsPhoneSigning(followListTemplate(list(manyFollows(10), NOW), manyFollows(11), NOW), me.pk)).toBe(true);
-    expect(fitsPhoneSigning(followListTemplate(list(manyFollows(500), NOW), manyFollows(500), NOW), me.pk)).toBe(true);
-    // Within NIP-44's 64 KiB, but the answer, encrypted, is more than one relay message this TV takes.
-    expect(fitsPhoneSigning(followListTemplate(list(manyFollows(600), NOW), manyFollows(600), NOW), me.pk)).toBe(false);
-    // More than NIP-44 carries at all.
-    expect(fitsPhoneSigning(followListTemplate(list(manyFollows(1000), NOW), manyFollows(1001), NOW), me.pk)).toBe(false);
+  it('what the phone can sign: up to NIP-44’s limit, about 850 people; one more doesn’t fit', () => {
+    expect(LARGEST).toBeGreaterThan(820);
+    expect(LARGEST).toBeLessThan(880);
+    const fits = (n: number) => fitsPhoneSigning(followListTemplate({ created_at: NOW - 100, content: '' }, manyFollows(n), NOW), me.pk);
+    expect(fits(10)).toBe(true);
+    expect(fits(LARGEST)).toBe(true);
+    expect(fits(LARGEST + 1)).toBe(false);
+    expect(fits(1000)).toBe(false);
   });
 
   it('the high-water mark only rises', () => {
@@ -385,6 +394,21 @@ describe('Follow and Unfollow', () => {
     expect(t.asked[0]!.created_at).toBe(NOW + 201);
   });
 
+  it('at the limit: a list one short of it, followed, is signed; a list at it, followed, is refused before the phone is asked', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([list(manyFollows(LARGEST - 1), NOW - 100, '')]);
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.tags).toHaveLength(LARGEST);
+    expect(t.sent).toHaveLength(1);
+    const u = tv();
+    await u.app.start();
+    u.relays.all([list(manyFollows(LARGEST), NOW - 100, '')]);
+    const plan = await u.app.prepareFollow(host.pk, 'follow', u.app.pairing);
+    await expect(u.app.commitFollow(plan)).rejects.toThrow(TOO_BIG);
+    expect(u.asked).toHaveLength(0);
+  });
+
   it('a list too big to sign through NIP-46: refused before the phone is asked', async () => {
     const t = tv();
     await t.app.start();
@@ -581,6 +605,50 @@ describe('the real reader, over fake sockets', () => {
     const t = tv({ reader: reader() });
     await t.app.start();
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_FOLLOW_LIST);
+  });
+});
+
+describe('the real phone signing, over fake sockets', () => {
+  it('the signing connection takes one message up to the largest NIP-44 answer (88,472 characters), not one more; other pools keep 64,000', async () => {
+    expect(PHONE_MESSAGE_CHARS).toBe(88_472);
+    const WS = FakeSocket as unknown as typeof WebSocket;
+    const over = async (size: number, maxMessageChars?: number) => {
+      let overBudget = false;
+      const { pool, close } = pairingPool([R[0]!], () => { overBudget = true; }, WS, { maxMessageChars });
+      await pool.ensureRelay(R[0]!);
+      const ws = FakeSocket.all.at(-1)!;
+      ws.receive('x'.repeat(size));
+      close();
+      return overBudget;
+    };
+    expect(await over(PHONE_MESSAGE_CHARS, PHONE_MESSAGE_CHARS)).toBe(false);
+    expect(await over(PHONE_MESSAGE_CHARS + 1, PHONE_MESSAGE_CHARS)).toBe(true);
+    expect(await over(MAX_MESSAGE_CHARS)).toBe(false);
+    expect(await over(MAX_MESSAGE_CHARS + 1)).toBe(true);
+  });
+
+  it('the phone’s answer for a list at the limit is taken (bigger than any other reader takes)', async () => {
+    const phoneSk = generateSecretKey(), phonePk = getPublicKey(phoneSk);
+    const clientSk = generateSecretKey(), clientPk = getPublicKey(clientSk);
+    const key = nip44.getConversationKey(phoneSk, clientPk);
+    const account: Account = { pubkey: me.pk, pairedAt: 1, approvedAt: null, session: { clientSecret: bytesToHex(clientSk), bunker: { pubkey: phonePk, relays: [R[0]!] } } };
+    let answerChars = 0;
+    // The phone: signs what it is asked to, as the person.
+    FakeSocket.onSend = (ws, msg) => {
+      if (msg[0] !== 'EVENT') return;
+      const ev = msg[1] as Event;
+      ws.receive(['OK', ev.id, true, '']);
+      const req = JSON.parse(nip44.decrypt(ev.content, key)) as { id: string; method: string; params: string[] };
+      const result = req.method === 'sign_event' ? JSON.stringify(finalizeEvent(JSON.parse(req.params[0]!) as EventTemplate, me.sk)) : 'ack';
+      const sub = ws.openSubs.at(-1)!;
+      const answer = ['EVENT', sub, finalizeEvent({ kind: 24133, created_at: NOW, tags: [['p', clientPk]], content: nip44.encrypt(JSON.stringify({ id: req.id, result }), key) }, phoneSk)];
+      answerChars = JSON.stringify(answer).length;
+      setTimeout(() => ws.receive(answer), 0);
+    };
+    const template = followListTemplate({ created_at: NOW - 100, content: '' }, manyFollows(LARGEST), NOW);
+    const signed = await signOnPhone(account, template, { relays: [R[0]!], WS: FakeSocket as unknown as typeof WebSocket, timeoutMs: 5000 });
+    expect(signed.tags).toHaveLength(LARGEST);
+    expect(answerChars).toBeGreaterThan(MAX_MESSAGE_CHARS);
   });
 });
 
