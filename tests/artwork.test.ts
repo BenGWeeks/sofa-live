@@ -647,14 +647,34 @@ describe('Artwork: shown once decoded', () => {
     vi.useRealTimers();
   });
 
-  it('a decode that fails, for a picture with a size: shown (it can be painted)', async () => {
+  it('a decode that fails before DECODE_MS, even with a size (a corrupt picture can have one): failed, the thumb stays', async () => {
     const pending = stubDecode();
     const el = slowImage();
     Object.defineProperty(el, 'naturalWidth', { value: 640 });
     load(el);
     pending[0]!.reject(new Error('EncodingError'));
     await settle();
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+    expect(knownBad.has(IMAGE)).toBe(true);
+  });
+
+  it('shown at DECODE_MS for its size, then its decode fails: failed after all, and the thumb comes back', async () => {
+    const pending = stubDecode();
+    const el = slowImage();
+    vi.useFakeTimers();
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    load(el);
+    vi.advanceTimersByTime(DECODE_MS);
+    flushSync();
     expect(shown()).toBe(IMAGE);
+    expect(imgOf(THUMB)).toBeNull();
+    vi.useRealTimers();
+    pending[0]!.reject(new Error('EncodingError'));
+    await settle();
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+    expect(knownBad.has(IMAGE)).toBe(true);
   });
 
   it('shown at DECODE_MS for its size, then a real error from its element: failed after all, and the thumb comes back', () => {

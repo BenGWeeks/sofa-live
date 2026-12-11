@@ -4,7 +4,7 @@
    * never answers can take minutes to give an error.
    */
   export const SLOW_MS = 6000;
-  /** Loaded but still decoding after this long: shown anyway if it has a size, else it has failed. */
+  /** Loaded but still decoding after this long: shown anyway if it has a size (until the decode fails), else it has failed. */
   export const DECODE_MS = 1000;
   /** How much of a picture must be in sight to count: the observer's threshold and the test are the same. */
   const IN_SIGHT = 0.01;
@@ -27,7 +27,11 @@
     clear() { this.urls.clear(); },
   };
   // Once for the session, so a reconnect is heard even while no Artwork is on screen.
-  if (typeof window !== 'undefined') window.addEventListener('online', () => knownBad.clear());
+  function forgetBadOnline() { knownBad.clear(); }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', forgetBadOnline);
+    import.meta.hot?.dispose(() => window.removeEventListener('online', forgetBadOnline));
+  }
 
   /** One picture of the pair, for as long as its URL stays in the pair. */
   class Picture {
@@ -49,7 +53,7 @@
    * of its own (always painted underneath) with its title on it, also while the picture loads.
    * Both are public https only, checked when the event was read.
    *
-   * - A picture that gives an error (or won't decode, and has no size) is not tried again, so an
+   * - A picture that gives an error (or whose decode fails) is not tried again, so an
    *   error can't loop, while it stays the stream's image or thumb, or until the TV is back online.
    *   A stream update forgets only the URLs it drops: one that stays keeps its element and what is
    *   known of it; a new one gets a fresh try.
@@ -114,18 +118,19 @@
     const stop = () => { clearTimeout(timer); timer = undefined; io?.disconnect(); io = null; };
     const settle = () => { settled = true; stop(); clearTimeout(decodeTimer); };
     const ready = () => { if (settled) return; settle(); pic.loaded = true; knownBad.delete(pic.url); };
-    // An error is final, even after it seemed to load (while the element is still on the page).
+    // An error, or a failed decode, is final, even after it seemed to load (while the element is
+    // still on the page): a corrupt picture can report a size and still not decode.
     const failed = () => { if (gone) return; settle(); knownBad.add(pic.url); pic.status = 'failed'; };
-    // Not decoded (in time, or at all): one with a size can be painted; one without has failed.
-    const undecoded = () => { if (settled) return; if (el.naturalWidth > 0) ready(); else failed(); };
+    // Still decoding after DECODE_MS: one with a size can be painted meanwhile; one without has failed.
+    const slowDecode = () => { if (settled) return; if (el.naturalWidth > 0) ready(); else failed(); };
     const loaded = () => {
       if (settled || decoding) return;
       stop();
       if (typeof el.decode !== 'function') return ready();
       // Shown once decoded, so taking over leaves no empty frame.
       decoding = true;
-      decodeTimer = setTimeout(undecoded, DECODE_MS);
-      el.decode().then(ready, undecoded);
+      decodeTimer = setTimeout(slowDecode, DECODE_MS);
+      el.decode().then(ready, failed);
     };
     el.addEventListener('load', loaded);
     el.addEventListener('error', failed);
