@@ -70,13 +70,18 @@ only. Nothing is posted, zapped or reacted to from the TV.
   it was the active one, the account you used before it is signed in (none left: signed out). A
   switch is a sign-out and a sign-in without forgetting anyone: the old account's follow change,
   any signing waiting on its phone and any dialog acting for it all stop, and the new one's
-  follow list is read. Other windows follow the stored active account.
+  follow list is read. Other windows follow the stored active account. A Sign out question, and
+  Add account or Pair again, are bound to the account that was active when they opened (and
+  Pair again and Sign out to the account they act on): if another window has switched, signed
+  out, or removed it by the time you confirm or the phone answers, nothing is done and it says
+  "Signed-in account changed". Settings → **Accounts** opens the same menu.
 - **Phone not answering:** if a signature asked of your phone isn't answered in time (as when
   you removed Sofa from your signer), it says "Your phone didn't answer. If you removed Sofa
   from your signer, pair again.", and the menu marks the account **Phone not answering**, with
   **Pair again**. Pairing again as the same person replaces the session and keeps the account's
-  data; a different person is added as a new account. The next signature the phone answers
-  clears the mark.
+  data; a different person is added as a new account (with 4 paired, refused: the used code
+  goes, and Try again shows a fresh one for the same account). The next signature the phone
+  answers clears the mark.
 - **Follow / Unfollow:** signed in, the player's **Follow** button (**Unfollow** if you follow
   them) changes your Nostr follow list for the stream's host. Only for a proven host (the one who
   signed the announcement, or a named host with NIP-53's proof, as zaps), and never yourself. See
@@ -449,8 +454,9 @@ Everything from a relay or a stream host is untrusted.
   Also whether this TV has told you follow lists are public, and two Follow records per person: K, the newest
   follow list it knows for you, in full (`sofa-live:follow-known:<key>`, with, while a change of
   this TV's is unconfirmed, the list it was made from and what K was before it), and the newest
-  relay list (`sofa-live:relays-known:<key>`). Both stay after you sign out (they are public
-  data, and keep a later sign-in from building on an older list). The locks on changing your list
+  relay list (`sofa-live:relays-known:<key>`). Both stay after you sign out of that account
+  (signing out forgets the pairing, never the known follow list, K): they are public data, and
+  keep a later sign-in from building on an older list. The locks on changing your list
   and on K are Web Locks, not stored. The
   pairing's one-time secret is dropped. Never a private key of yours.
 - **Posting is off in this version:** chat posting and zaps are locked off (see Posting and

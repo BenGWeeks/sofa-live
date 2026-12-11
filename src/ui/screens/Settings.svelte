@@ -62,7 +62,7 @@
       </div>
       <div class="row">
         {#if POSTS && pubkey && app.account?.session && !app.approved}<button class="btn" data-focusable data-key="allow-posting" onclick={allowPosting}>Allow posting</button>{/if}
-        {#if pubkey || app.accounts.length}<button class="btn" data-focusable data-key="accounts" onclick={() => app.router.openDialog({ kind: 'account' })}>{app.accounts.length > 1 ? 'Switch account' : 'Add account'}</button>{/if}
+        {#if pubkey || app.accounts.length}<button class="btn" data-focusable data-key="accounts" onclick={() => app.router.openDialog({ kind: 'account' })}>Accounts</button>{/if}
         {#if pubkey}<button class="btn danger" data-focusable data-autofocus data-key="sign-out" onclick={signOut}>Sign out</button>
         {:else}<button class="btn" data-focusable data-autofocus data-key="sign-in" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in</button>{/if}
       </div>

@@ -13,17 +13,25 @@ import { FakeReader, followsEvent, NOW, person, profileEvent } from './fixtures.
 const alice = person(), bob = person(), carol = person(), dan = person(), erin = person();
 /** What the next QR code scan gives: the person who scans it. */
 let scannedBy = erin.pk;
+/** Set: the phone's answer waits until `deliver` is called. */
+let holdScan = false;
+let deliver: (() => void) | null = null;
+/** QR codes made so far. */
+let codes = 0;
 
 vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: false, ZAPS: false, FOLLOWING: true }));
 vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/lib/nostr/account.ts')>();
   return {
     ...real,
-    startPairing: () => ({
-      uri: 'nostrconnect://test',
-      paired: Promise.resolve({ pubkey: scannedBy, session: { clientSecret: '9'.repeat(64), bunker: { pubkey: 'f'.repeat(64), relays: ['wss://relay.example.org'] } } }),
-      cancel: () => undefined,
-    }),
+    startPairing: () => {
+      codes++;
+      const paired = new Promise((resolve) => {
+        const go = () => resolve({ pubkey: scannedBy, session: { clientSecret: '9'.repeat(64), bunker: { pubkey: 'f'.repeat(64), relays: ['wss://relay.example.org'] } } });
+        if (holdScan) deliver = go; else go();
+      });
+      return { uri: `nostrconnect://test-${codes}`, paired, cancel: () => undefined };
+    },
   };
 });
 
@@ -75,7 +83,7 @@ afterEach(() => {
   component = null;
   app?.stop();
   document.body.innerHTML = '';
-  scannedBy = erin.pk;
+  scannedBy = erin.pk; holdScan = false; deliver = null; codes = 0;
 });
 
 const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
@@ -171,7 +179,7 @@ describe('the account menu', () => {
     expect(store.has(ACCOUNTS_KEY)).toBe(true);
   });
 
-  it('Pair again scanned by someone else with four paired: they aren’t added, and it says why', async () => {
+  it('Pair again scanned by someone else with four paired: they aren’t added, it says why, the spent code goes, and Try again gives a fresh one for the same account', async () => {
     await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2'), entry(carol.pk, '3'), entry(dan.pk, '4')]);
     await openMenu();
     click($('account-pair-again-0'));
@@ -179,6 +187,84 @@ describe('the account menu', () => {
     expect(toasts()).toContain(ACCOUNTS_FULL);
     expect(app.account?.pubkey).toBe(alice.pk);
     expect(loadAccounts(storage())).toHaveLength(4);
+    expect(document.querySelector('[aria-label="QR code"]')).toBeNull(); // the spent code is gone
+    expect(codes).toBe(1);
+    scannedBy = alice.pk;
+    click($('pair-try-again'));
+    await vi.waitFor(() => expect(toasts()).toContain('Paired again'));
+    expect(codes).toBe(2);
+    expect(loadAccounts(storage())[0]).toMatchObject({ pubkey: alice.pk, silent: false, session: { clientSecret: '9'.repeat(64) } });
+  });
+
+  it('GPT: Pair again for Alice, another window switches to Bob, then Alice’s phone answers: dropped, the dialog closes, Bob stays', async () => {
+    await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2')]);
+    await openMenu();
+    holdScan = true;
+    scannedBy = alice.pk;
+    click($('account-pair-again-0'));
+    await vi.waitFor(() => expect(deliver).not.toBeNull());
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: bob.pk, pairedAt: 2, session: session('2'), approvedAt: null }));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(bob.pk));
+    deliver!();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(app.account?.pubkey).toBe(bob.pk);
+    expect(loadAccounts(storage())[0]).toMatchObject({ pubkey: alice.pk, session: session('1'), silent: true });
+  });
+
+  it('GPT: Pair again for Alice (not active), Alice is signed out of in another window, then her phone answers: she isn’t added back', async () => {
+    await start([entry(bob.pk, '2'), entry(alice.pk, '1', { silent: true })]);
+    await openMenu();
+    holdScan = true;
+    scannedBy = alice.pk;
+    click($('account-pair-again-1'));
+    await vi.waitFor(() => expect(deliver).not.toBeNull());
+    saveAccounts(storage(), loadAccounts(storage()).filter((a) => a.pubkey !== alice.pk));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNTS_KEY }));
+    deliver!();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(app.account?.pubkey).toBe(bob.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([bob.pk]);
+  });
+
+  it('GPT: “Sign out of Bob?” asked while Alice was active, and Bob is switched to before it is confirmed: nothing is done', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    // Another window switches to Bob; this one hasn't heard yet when Sign out is pressed.
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: bob.pk, pairedAt: 2, session: session('2'), approvedAt: null }));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed-in account changed'));
+    expect(app.account?.pubkey).toBe(bob.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
+  });
+
+  it('the same question when this window hears of the switch first: it closes (bound to the active pairing it was asked under)', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: bob.pk, pairedAt: 2, session: session('2'), approvedAt: null }));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk]);
+  });
+
+  it('Sign in with four paired (none active): it says so at once, and no code is made', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2'), entry(carol.pk, '3'), entry(dan.pk, '4')]);
+    store.delete(ACCOUNT_KEY);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(app.account).toBeNull());
+    app.router.openDialog({ kind: 'pair' });
+    flushSync();
+    await vi.waitFor(() => expect($('pair-failed')?.textContent).toBe(ACCOUNTS_FULL));
+    expect(codes).toBe(0);
+    expect($('pair-try-again')).toBeNull();
   });
 
   it('signed out, with accounts still paired: the account button opens the menu to choose one', async () => {

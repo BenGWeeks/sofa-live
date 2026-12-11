@@ -4,12 +4,15 @@
    * public key and keeps the session (never their private key), and hangs up once it has them.
    * Signed in already: Add account (the new one is made active). `again`: Pair again, for a paired
    * account whose phone stopped answering; its new session replaces the old, and its data stays
-   * (a different person scanning it is added as a new account).
+   * (a different person scanning it is added as a new account). Bound to the active pairing when
+   * it opened and, for Pair again, to that account's pairing: if either has changed when the
+   * phone answers (another window switched, signed out, or removed it), the answer is dropped and
+   * the dialog closes.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ACCOUNTS_FULL, app, SIGN_IN_FAILED } from '../../lib/app.svelte.ts';
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
-  import { MAX_ACCOUNTS, startPairing, type Pairing } from '../../lib/nostr/account.ts';
+  import { MAX_ACCOUNTS, pairingId, startPairing, type Pairing } from '../../lib/nostr/account.ts';
   import { nameOf } from '../accounts.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
@@ -19,6 +22,11 @@
   // Why the last try failed: no phone answered, it did but this TV couldn't save the sign-in, or
   // this would be a fifth account.
   let failed = $state<'no-answer' | 'not-saved' | 'full' | null>(null);
+  // What this dialog was opened for, fixed then: the active pairing and (Pair again) the one it replaces.
+  const bound = untrack(() => {
+    const target = again ? app.accounts.find((a) => a.pubkey === again) : undefined;
+    return { active: app.pairing, ...(target ? { target: pairingId(target) } : {}) };
+  });
   const title = $derived(again ? `Pair ${nameOf(again)} again` : app.account ? 'Add an account' : 'Sign in with Nostr');
   let gone = false;
 
@@ -33,9 +41,11 @@
     mine.paired.then(async (paired) => {
       if (gone || pairing !== mine) return;
       // Not saved on this TV: not signed in (and nobody else is shown as if they were).
-      const saved = await app.signIn(paired, () => !gone && pairing === mine);
+      const saved = await app.signIn(paired, () => !gone && pairing === mine, bound);
       if (gone || pairing !== mine) return;
-      if (saved === 'full') { app.toast(ACCOUNTS_FULL, 'error'); failed = 'full'; return; }
+      if (saved === 'changed') { app.toast('Signed-in account changed', 'error'); app.router.closeDialog(); return; }
+      // The code is spent: it goes, and Try again (Pair again) gives a fresh one for the same account.
+      if (saved === 'full') { app.toast(ACCOUNTS_FULL, 'error'); pairing = null; failed = 'full'; return; }
       if (!saved) { app.toast(SIGN_IN_FAILED, 'error'); failed = 'not-saved'; return; }
       app.toast(paired.pubkey === again ? 'Paired again' : `Signed in as ${nameOf(paired.pubkey)}`, 'ok');
       app.router.closeDialog();
@@ -68,7 +78,7 @@
       <p class="muted small">{CHAT_POSTING || ZAPS ? 'Sofa Live uses your public key to show streams from people you follow. It posts only when you choose to, and your phone approves each post. Your private key never leaves your phone.' : FOLLOWING ? 'Sofa Live uses your public key to show streams from people you follow. It changes your follow list only when you choose Follow or Unfollow, and your phone approves each change. Your private key never leaves your phone.' : 'Sofa Live asks only for your public key, to show streams from people you follow. It can’t post anything, and your private key never leaves your phone.'}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
-        {#if failed && failed !== 'full'}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}
+        {#if failed && (failed !== 'full' || again)}<button class="btn" data-focusable data-key="pair-try-again" onclick={begin}>Try again</button>{/if}
       </div>
     </div>
   </div>

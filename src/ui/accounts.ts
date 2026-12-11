@@ -18,18 +18,21 @@ export async function switchTo(pubkey: string): Promise<void> {
   else app.toast(SWITCH_FAILED, 'error');
 }
 
-/** Pairing, from the menu: Add account, or Pair again for one whose phone stopped answering. */
+/** Pairing, from the menu: Add account, or Pair again for one whose phone stopped answering (bound to it: see PairDialog). */
 export function pair(again?: string): void {
   app.router.closeDialog(() => app.router.openDialog(again ? { kind: 'pair', again } : { kind: 'pair' }));
 }
 
 /**
- * Sign out of `account`, asked first. For the active one the question is bound to its pairing
- * (it closes if the account changes meanwhile); another is only taken off this TV's list.
+ * Sign out of `account`, asked first. The question is bound to the active pairing when it
+ * opened (it closes if that changes), and on confirming both it and `account`'s pairing are
+ * checked against storage: either changed, and nothing is done. The active one goes as sign-out
+ * does; another is only taken off this TV's list.
  */
 export function askSignOut(account: Account): void {
   const pairing = pairingId(account);
-  const active = app.stillSignedIn(pairing);
+  const opening = app.pairing;
+  const active = pairing === opening;
   const name = nameOf(account.pubkey);
   const others = app.accounts.some((a) => a.pubkey !== account.pubkey);
   const body = !active ? `Sofa Live forgets ${name} on this TV. You can add them again at any time.`
@@ -37,7 +40,7 @@ export function askSignOut(account: Account): void {
     : 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.';
   app.router.closeDialog(() => app.router.openDialog({
     kind: 'confirm', title: `Sign out of ${name}?`, confirmLabel: 'Sign out', danger: true, body,
-    onConfirm: () => sayHowSignOutWent(app.forgetAccount(pairing), name),
-    ...(active ? { pairing } : {}),
+    onConfirm: () => sayHowSignOutWent(app.forgetAccount(pairing, opening), name),
+    pairing: opening,
   }));
 }

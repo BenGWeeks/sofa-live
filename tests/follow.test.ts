@@ -21,7 +21,7 @@ import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
   SIGN_MAX_BYTES, StorageBroken, unconfirmed, writeRelays,
 } from '../src/lib/live/follow-edit.ts';
-import { ACCOUNT_KEY, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, pairingId, pairingPool, PHONE_MESSAGE_CHARS, publishToRelays, signOnPhone, type Account, type PublishOptions, type PublishResult } from '../src/lib/nostr/account.ts';
 import { MAX_MESSAGE_CHARS, signedEvent, SocketReader, type QueryResult, type RelayReader } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
 import { FakeBus, FakeLocks } from './fake-locks.ts';
@@ -1888,6 +1888,27 @@ describe('accounts: Follow across a switch', () => {
     expect(await switching).toBe('switched');
     expect(t.sent).toEqual([]);
     expect(t.known()!.list.tags).toEqual([['p', A.pk]]);
+  });
+
+  it('signing out of an account that isn’t active waits for the active one’s change, and doesn’t stop it', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: new Promise<void>((r) => { answer = r; }) as Promise<void> | null };
+    const t = tv({ store, phone: phoneFor(store, held) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const pending = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const ofB = t.app.accounts.find((x) => x.pubkey === B.pk)!;
+    const out = t.app.forgetAccount(pairingId(ofB), t.app.pairing);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.app.accounts.some((x) => x.pubkey === B.pk)).toBe(true); // waiting its turn
+    answer();
+    expect(await pending).toBe('followed');
+    expect(await out).toBe('signed-out');
+    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
   });
 
   it('a change worked out for A, committed once B is active: refused, nothing signed or sent; back as A, never on B’s list', async () => {

@@ -40,7 +40,7 @@
             </span>
           </button>
           {#if account.silent}<button class="btn" data-focusable data-key={`account-pair-again-${i}`} onclick={() => pair(account.pubkey)}>Pair again</button>{/if}
-          <button class="btn danger" data-focusable data-key={on ? 'account-sign-out' : `account-sign-out-${i}`} aria-label={`Sign out of ${name}`} onclick={() => askSignOut(account)}>Sign out</button>
+          <button class="btn danger-on-focus" data-focusable data-key={on ? 'account-sign-out' : `account-sign-out-${i}`} aria-label={`Sign out of ${name}`} onclick={() => askSignOut(account)}>Sign out</button>
         </li>
       {/each}
     </ul>

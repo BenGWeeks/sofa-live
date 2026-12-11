@@ -12,7 +12,7 @@ vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: true, ZAPS: false, FOLLO
 
 import { LiveApp, NotAllowed, PairingChanged } from '../src/lib/app.svelte.ts';
 import {
-  ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, MAX_ACCOUNTS, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts, signOnPhone, type Account, type SavedSession,
+  ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, MAX_ACCOUNTS, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts, signOnPhone, type Account, type PublishOptions, type SavedSession,
 } from '../src/lib/nostr/account.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import { fakeFactory } from './fake-hls.ts';
@@ -55,6 +55,8 @@ const people = new Map([a, b, c, d, e].map((p) => [p.pk, p]));
 function windowOf(store: ReturnType<typeof shared>, locks?: FakeLocks) {
   const asked: { pubkey: string; template: EventTemplate }[] = [];
   const phone = { mode: 'answer' as 'answer' | 'wait' | 'silent' };
+  const sends: PublishOptions[] = [];
+  const holdSends = { on: false };
   const app = new LiveApp({
     reader: new FakeReader([followsEvent(a, [friendOfA.pk]), followsEvent(b, [friendOfB.pk])]),
     storage: store.storage, now: () => NOW, config: async () => ({ relays: [RELAY], version: 't' }), hls: fakeFactory, verify: signedEvent,
@@ -64,11 +66,15 @@ function windowOf(store: ReturnType<typeof shared>, locks?: FakeLocks) {
       if (phone.mode === 'silent') reject(new PhoneSilent());
       else if (phone.mode === 'answer') resolve(finalizeEvent(template, (people.get(account.pubkey) as Person).sk));
     }),
-    publish: async () => ({ ok: [], failed: [], sent: [] }),
+    publish: (_event, to, options) => {
+      sends.push(options ?? {});
+      if (!holdSends.on) return Promise.resolve({ ok: to, failed: [], sent: to });
+      return new Promise((resolve) => options?.signal?.addEventListener('abort', () => resolve({ ok: [], failed: to, sent: [] }), { once: true }));
+    },
     ...(locks ? { locks: locks as unknown as LockManager } : {}),
   });
   apps.push(app);
-  return { app, asked, phone };
+  return { app, asked, phone, sends, holdSends };
 }
 
 const chat = (): EventTemplate => ({ kind: 1311, created_at: NOW, tags: [['a', `30311:${'a'.repeat(64)}:x`, '', 'root']], content: 'hi' });
@@ -196,10 +202,10 @@ describe('add, switch and sign out', () => {
     expect(tv.app.approve(tv.app.pairing)).toBe('approved');
     tv.phone.mode = 'wait';
     const pending = tv.app.sign(chat(), tv.app.pairing).catch((err: unknown) => err);
-    expect(await tv.app.forgetAccount(pairingOfA)).toBe('signed-out');
+    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing)).toBe('signed-out');
     expect(tv.app.account?.pubkey).toBe(b.pk);
     expect(stored(store).map((x) => x.pubkey)).toEqual([b.pk]);
-    expect(await tv.app.forgetAccount(pairingOfA)).toBe('changed'); // already gone
+    expect(await tv.app.forgetAccount(pairingOfA, tv.app.pairing)).toBe('changed'); // already gone
     expect(await Promise.race([pending, new Promise((r) => setTimeout(() => r('still waiting'), 10))])).toBe('still waiting');
   });
 
@@ -224,6 +230,56 @@ describe('add, switch and sign out', () => {
     expect(store.m.get(ACCOUNTS_KEY)).toBe(accounts);
   });
 
+  it('“Sign out of B?” confirmed while another window’s change holds A’s lock, and B is switched to meanwhile: changed, B stays', async () => {
+    const store = shared();
+    const locks = new FakeLocks();
+    const tv = windowOf(store, locks);
+    await tv.app.start();
+    await tv.app.signIn(paired(b, '2'));
+    await tv.app.switchTo(a.pk);
+    const opening = tv.app.pairing;
+    const pairingOfB = pairingId(tv.app.accounts.find((x) => x.pubkey === b.pk)!);
+    let release!: () => void;
+    const held = locks.request(`sofa-live-follow:${a.pk}`, () => new Promise<void>((r) => { release = r; }));
+    const out = tv.app.forgetAccount(pairingOfB, opening);
+    await new Promise((r) => setTimeout(r, 5));
+    store.m.set(ACCOUNT_KEY, JSON.stringify({ pubkey: b.pk, pairedAt: NOW, session: session('2'), approvedAt: null }));
+    release();
+    await held;
+    expect(await out).toBe('changed');
+    expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
+  });
+
+  it('Pair again answered while another window’s change holds the lock, and the account is removed meanwhile: dropped', async () => {
+    const store = shared();
+    const locks = new FakeLocks();
+    const tv = windowOf(store, locks);
+    await tv.app.start();
+    await tv.app.signIn(paired(b, '2'));
+    const bound = { active: tv.app.pairing, target: pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!) };
+    let release!: () => void;
+    const held = locks.request(`sofa-live-follow:${b.pk}`, () => new Promise<void>((r) => { release = r; }));
+    const answer = tv.app.signIn(paired(a, '7'), undefined, bound);
+    await new Promise((r) => setTimeout(r, 5));
+    saveAccounts(store.storage, stored(store).filter((x) => x.pubkey !== a.pk)); // signed out of A in another window
+    release();
+    await held;
+    expect(await answer).toBe('changed');
+    expect(stored(store).map((x) => x.pubkey)).toEqual([b.pk]);
+  });
+
+  it('an answer dropped as stale stops nothing under way for the active account', async () => {
+    const store = shared();
+    const tv = windowOf(store);
+    await tv.app.start();
+    tv.phone.mode = 'wait';
+    const pending = tv.app.sign(chat(), tv.app.pairing).catch((err: unknown) => err);
+    await vi.waitFor(() => expect(tv.asked).toHaveLength(1));
+    expect(await tv.app.signIn(paired(b, '2'), undefined, { active: 'someone-else' })).toBe('changed');
+    expect(await Promise.race([pending, new Promise((r) => setTimeout(() => r('still waiting'), 10))])).toBe('still waiting');
+    expect(tv.app.account?.pubkey).toBe(a.pk);
+  });
+
   it('signing out with nobody active (but accounts still listed): nobody is made active', async () => {
     const store = shared(null);
     saveAccounts(store.storage, [{ ...ACCOUNT_A, usedAt: 1, silent: false }, { pubkey: b.pk, pairedAt: 2, session: session('2'), approvedAt: null, usedAt: 2, silent: false }]);
@@ -244,8 +300,31 @@ describe('add, switch and sign out', () => {
     const old = pairingId(tv.app.accounts.find((x) => x.pubkey === a.pk)!);
     await tv.app.signIn(paired(a, '4')); // A paired again, active
     await tv.app.switchTo(b.pk);
-    expect(await tv.app.forgetAccount(old)).toBe('changed');
+    expect(await tv.app.forgetAccount(old, tv.app.pairing)).toBe('changed');
     expect(stored(store).map((x) => x.pubkey)).toEqual([a.pk, b.pk]);
+  });
+});
+
+describe('chat (unlocked builds): bound as Follow is', () => {
+  it('a post signed for A, still being sent when B is switched to (here or stored by another window): nothing more is sent', async () => {
+    const store = shared();
+    const tv = windowOf(store);
+    await tv.app.start();
+    await tv.app.signIn(paired(b, '2'));
+    await tv.app.switchTo(a.pk);
+    tv.holdSends.on = true;
+    const posting = tv.app.postChat(`30311:${a.pk}:x`, 'hi', tv.app.pairing);
+    await vi.waitFor(() => expect(tv.sends).toHaveLength(1));
+    const sending = tv.sends[0]!;
+    expect(sending.mayPublish!()).toBe(true);
+    store.m.set(ACCOUNT_KEY, JSON.stringify({ ...loadAccounts(store.storage).find((x) => x.pubkey === b.pk), usedAt: undefined, silent: undefined }));
+    expect(sending.mayPublish!()).toBe(false); // stored by another window: refused before the next send
+    store.m.set(ACCOUNT_KEY, JSON.stringify(ACCOUNT_A));
+    expect(sending.mayPublish!()).toBe(true);
+    await tv.app.switchTo(b.pk);
+    expect(sending.signal!.aborted).toBe(true);
+    expect(sending.mayPublish!()).toBe(false);
+    expect((await posting).ok).toEqual([]);
   });
 });
 
