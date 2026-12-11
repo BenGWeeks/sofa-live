@@ -12,10 +12,12 @@
  *   Keys are compared without regard to case. Following someone already followed, or
  *   unfollowing someone not followed: no change at all.
  * - created_at after the list it replaces, even if this TV's clock is behind.
- * - The newest list this TV has ever seen (its high-water mark) is kept per person, and so is
- *   the newest relay list (NIP-65): an older one is never built on, so a relay that missed the
- *   last change can't undo it. The last list this TV sent is kept too (pending), so a change
- *   whose delivery is uncertain is built on, not lost.
+ * - The newest list this TV has ever been sent (its high-water mark, the evidence) is kept per
+ *   person, and so is the newest relay list (NIP-65): only ever raised, never lowered, and an
+ *   older one is never built on, so a relay that missed the last change can't undo it. A mark
+ *   not seen again for 30 days lapses (a list the relays have all lost can't block Follow for
+ *   ever). The list this TV signed is kept too (pending), before it is sent, so a change whose
+ *   delivery is uncertain is built on (or sent again), not lost.
  * - Lists are taken by their signature and date alone, whatever the date (the same rule for the
  *   follows row and for a change).
  */
@@ -90,18 +92,35 @@ export function uniqueRelays(...lists: string[][]): string[] {
   return [...out.values()];
 }
 
-const publicRelay = (r: string): boolean => { try { return isPublicHost(new URL(r).hostname); } catch { return false; } };
+/** A relay this TV will use: `wss://` on a public host (no IP address, no local name), no credentials. */
+export function usableRelay(r: string): boolean {
+  try { const u = new URL(r); return u.protocol === 'wss:' && !u.username && !u.password && isPublicHost(u.hostname); } catch { return false; }
+}
+
+export interface WriteRelays {
+  /** Each relay the list says the person writes to, once. */
+  relays: string[];
+  /** The first one this TV won't use (ws://, an IP address, a local name, credentials, not a URL): then none are. */
+  refused: string | null;
+  /** It names more than MAX_WRITE_RELAYS. */
+  tooMany: boolean;
+}
 
 /**
- * The relays a (checked) relay list says the person writes to (NIP-65): write or unmarked,
- * `wss://` on a public host only (never this TV's own network), once each. null if it names more
- * than MAX_WRITE_RELAYS: none may be left out.
+ * The relays a (checked) relay list says the person writes to (NIP-65): write or unmarked, once
+ * each. None may be left out: one this TV won't use, or more than MAX_WRITE_RELAYS, and the
+ * caller refuses.
  */
-export function writeRelays(list: Pick<Event, 'tags'> | null): string[] | null {
-  if (!list) return [];
-  const writes = list.tags.filter((t) => t[0] === 'r' && typeof t[1] === 'string' && (t[2] === undefined || t[2] === 'write')).map((t) => t[1]!);
-  const relays = uniqueRelays(writes).filter(publicRelay);
-  return relays.length > MAX_WRITE_RELAYS ? null : relays;
+export function writeRelays(list: Pick<Event, 'tags'> | null): WriteRelays {
+  const out = new Map<string, string>();
+  for (const t of list?.tags ?? []) {
+    if (t[0] !== 'r' || typeof t[1] !== 'string' || (t[2] !== undefined && t[2] !== 'write')) continue;
+    const r = t[1].trim();
+    if (!usableRelay(r)) return { relays: [], refused: r, tooMany: false };
+    const n = normalizeURL(r);
+    if (!out.has(n)) out.set(n, r);
+  }
+  return out.size > MAX_WRITE_RELAYS ? { relays: [], refused: null, tooMany: true } : { relays: [...out.values()], refused: null, tooMany: false };
 }
 
 /** Does `a` hold every relay in `b` (by their normal form)? */
@@ -134,57 +153,88 @@ export function fitsPhoneSigning(template: EventTemplate, pubkey: string): boole
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-export interface ListMark { at: number; id: string }
+/** A mark: the newest list of a kind seen (its date and id), and when this TV last saw it. */
+export interface ListMark { at: number; id: string; seen: number }
+/** A mark not seen again for this long lapses (s): see recovering from a stranded mark in the README. */
+export const MARK_LAPSES_S = 30 * 86_400;
 
 /** Where the newest list of `kind` (3 or 10002) seen for `pubkey` is kept. */
 export const markKey = (kind: number, pubkey: string): string => (kind === FOLLOW_LIST_KIND ? 'sofa-live:follow-seen:' : 'sofa-live:relays-seen:') + pubkey;
 /** The follow list's mark (another window's change shows here). */
 export const followMarkKey = (pubkey: string): string => markKey(FOLLOW_LIST_KIND, pubkey);
-/** Where the last follow list this TV sent is kept, until it is known to be superseded. */
+/** Where the follow list this TV signed is kept, from before it is sent. */
 export const pendingKey = (pubkey: string): string => `sofa-live:follow-sent:${pubkey}`;
 
-export function loadMark(storage: Store, kind: number, pubkey: string): ListMark | null {
+/** The mark, unless it has lapsed by `now`. */
+export function loadMark(storage: Store, kind: number, pubkey: string, now: number): ListMark | null {
   try {
     const v = JSON.parse(storage.getItem(markKey(kind, pubkey)) ?? 'null') as ListMark | null;
-    return v && Number.isSafeInteger(v.at) && typeof v.id === 'string' && /^[0-9a-f]{64}$/.test(v.id) ? { at: v.at, id: v.id } : null;
+    if (!v || !Number.isSafeInteger(v.at) || typeof v.id !== 'string' || !/^[0-9a-f]{64}$/.test(v.id) || !Number.isSafeInteger(v.seen)) return null;
+    return v.seen + MARK_LAPSES_S < now ? null : { at: v.at, id: v.id, seen: v.seen };
   } catch { return null; }
 }
 
+const asList = (m: ListMark): Pick<Event, 'created_at' | 'id'> => ({ created_at: m.at, id: m.id });
+
 /**
- * Keep the newer of the mark and `list` as the mark, and check it was kept (read back): false if
- * storage won't keep it. Nothing to keep (no list and no mark) is true.
+ * Record `list` (a checked list of `kind` this TV was sent): the mark becomes the newer of the two
+ * (seen again: its time is renewed), never lower, in one synchronous step, then read back. False
+ * if storage won't keep it. Run it under the mark's lock (FollowEditor.record) so windows don't
+ * interleave.
  */
-export function keepMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null): boolean {
-  const mark = loadMark(storage, kind, pubkey);
-  const keep = list && (!mark || isNewerList(list, { created_at: mark.at, id: mark.id })) ? { at: list.created_at, id: list.id } : mark;
-  if (!keep) return true;
+export function keepMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null, now: number): boolean {
+  if (!list) return true;
+  const mark = loadMark(storage, kind, pubkey, now);
+  if (mark && mark.id !== list.id && !isNewerList(list, asList(mark))) return true; // older: the mark stays as it is
+  const keep: ListMark = { at: list.created_at, id: list.id, seen: now };
   try { storage.setItem(markKey(kind, pubkey), JSON.stringify(keep)); } catch { return false; }
-  const back = loadMark(storage, kind, pubkey);
-  return back?.id === keep.id && back.at === keep.at;
+  const back = loadMark(storage, kind, pubkey, now);
+  return !!back && (back.id === keep.id || isNewerList(asList(back), list));
 }
 
 /** Is `list` older than the newest of its kind this TV has seen (no list at all, with a mark, is)? */
-export function olderThanMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null): boolean {
-  const mark = loadMark(storage, kind, pubkey);
+export function olderThanMark(storage: Store, kind: number, pubkey: string, list: Pick<Event, 'created_at' | 'id'> | null, now: number): boolean {
+  const mark = loadMark(storage, kind, pubkey, now);
   if (!mark) return false;
-  return !list || isNewerList({ created_at: mark.at, id: mark.id }, list);
+  return !list || isNewerList(asList(mark), list);
 }
 
-/** The last follow list this TV sent for `pubkey`, if it is still theirs and signed. */
-export function loadPending(storage: Store, pubkey: string, verify: (e: Event) => boolean): Event | null {
+/** Is there a mark newer than `base` other than `ours`? (Something changed the list since it was read.) */
+export function newerThan(storage: Store, pubkey: string, base: Pick<Event, 'created_at' | 'id'>, ours: string, now: number): boolean {
+  const mark = loadMark(storage, FOLLOW_LIST_KIND, pubkey, now);
+  return !!mark && mark.id !== ours && isNewerList(asList(mark), base);
+}
+
+interface Pending { event: Event; after: { at: number; id: string } }
+
+function readPending(raw: string | null): Pending | null {
   try {
-    const e = JSON.parse(storage.getItem(pendingKey(pubkey)) ?? 'null') as Event | null;
-    return e && newestFollowList([e], pubkey, verify);
+    const p = JSON.parse(raw ?? 'null') as Pending | null;
+    return p && typeof p.event === 'object' && p.after && Number.isSafeInteger(p.after.at) && typeof p.after.id === 'string' ? p : null;
   } catch { return null; }
 }
 
 /**
- * A list this TV sent (OK or not): kept as the mark and as pending, so the next change builds on
- * it (or, if storage won't keep it, is refused). False if storage won't keep it.
+ * The follow list this TV signed for `pubkey`, if it is still theirs and signed, and nothing
+ * newer than the list it was made from has been seen since (else it would undo that: it is
+ * not used).
  */
-export function rememberSent(storage: Store, pubkey: string, event: Event): boolean {
-  try { storage.setItem(pendingKey(pubkey), JSON.stringify(event)); } catch { return false; }
-  return keepMark(storage, FOLLOW_LIST_KIND, pubkey, event);
+export function loadPending(storage: Store, pubkey: string, verify: (e: Event) => boolean, now: number): Event | null {
+  const p = readPending(storage.getItem(pendingKey(pubkey)));
+  if (!p || newerThan(storage, pubkey, { created_at: p.after.at, id: p.after.id }, p.event.id, now)) return null;
+  return newestFollowList([p.event], pubkey, verify);
+}
+
+/** Keep `event` (made from `after`) as pending, and check it was kept (read back): false if storage won't. */
+export function savePending(storage: Store, pubkey: string, event: Event, after: Pick<Event, 'created_at' | 'id'>, verify: (e: Event) => boolean, now: number): boolean {
+  try { storage.setItem(pendingKey(pubkey), JSON.stringify({ event, after: { at: after.created_at, id: after.id } })); } catch { return false; }
+  return loadPending(storage, pubkey, verify, now)?.id === event.id;
+}
+
+/** Forget pending, if it is still `id` (it was refused, or never sent). */
+export function dropPending(storage: Store, pubkey: string, id: string): void {
+  const p = readPending(storage.getItem(pendingKey(pubkey)));
+  if (p?.event?.id === id) { try { storage.removeItem(pendingKey(pubkey)); } catch { /* nothing to forget */ } }
 }
 
 /** "3 days ago" and the like, for when a list was last changed. */

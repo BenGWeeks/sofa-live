@@ -89,7 +89,12 @@ the app's connection in your signer app), then tell us.
   Unfollow change your public follow list: each change is confirmed on the TV and approved on your phone,
   and is refused rather than made to a list that couldn't be read in full, or one older than the newest
   this TV has seen. One change at a time (a Web Lock across windows, also taken by sign-out), worked out
-  from the list read under that lock, never from what the question showed.
+  from the list read under that lock, never from what the question showed. Every list it is sent is
+  recorded before anything is decided; the signed list is stored before it is sent; and each send first
+  checks nothing newer has been seen. The newest follow list and relay list seen for you, and the last
+  follow list signed for you, stay in this TV's storage after sign-out: they are public data (no key or
+  secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
+  public `wss://`) refuses the change rather than being left out.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is

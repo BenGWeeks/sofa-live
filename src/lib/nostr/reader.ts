@@ -44,8 +44,10 @@ export interface QueryResult {
   complete: boolean;
   /** Relays that said they had sent everything (a real EOSE: not a budget cut or the time limit). */
   eose: number;
-  /** Messages for this question that were dropped: too big, not JSON, not text, or not an event within the caps. */
+  /** Messages for this question that were dropped: too big, not JSON, not text, or not an event within the caps; or cut off by the budget of all characters. */
   dropped: number;
+  /** Why relays closed the question (CLOSED), as they said it (untrusted, at most 200 characters each). */
+  closed?: string[];
 }
 
 export interface RelayReader {
@@ -135,6 +137,7 @@ export class SocketReader implements RelayReader {
       const sockets: WebSocket[] = [];
       const sub = subId();
       let chars = 0, opened = 0, finished = 0, eose = 0, dropped = 0, pending = targets.length, settled = false;
+      const closed: string[] = [];
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
@@ -143,7 +146,7 @@ export class SocketReader implements RelayReader {
         for (const ws of sockets) shut(ws, sub);
         if (error) reject(error);
         else if (!opened) reject(new Error('No relay answered'));
-        else resolve({ events, complete: finished > 0, eose, dropped });
+        else resolve({ events, complete: finished > 0, eose, dropped, closed });
       };
       const onAbort = () => finish(abortError(signal));
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -165,7 +168,7 @@ export class SocketReader implements RelayReader {
           if (ended || settled) return;
           if (typeof m.data !== 'string') { dropped++; end(); return; } // relays speak text: not one to read
           chars += Math.max(MESSAGE_COST, m.data.length);
-          if (chars > maxChars) { finish(); return; }
+          if (chars > maxChars) { dropped++; finish(); return; } // what it held is not read: a drop, not a quiet end
           if (++messages > maxEventsPerRelay + SPARE_MESSAGES) { end(); return; }
           const msg = readMessage(m.data, sub, maxMessageChars);
           if (msg === 'dropped') { dropped++; return; }
@@ -174,7 +177,7 @@ export class SocketReader implements RelayReader {
             if (eventShaped(msg[2], maxTags)) events.push(msg[2]); else dropped++;
             if (++count >= maxEventsPerRelay) { finished++; end(); }
           } else if (msg[0] === 'EOSE') { finished++; eose++; end(); }
-          else if (msg[0] === 'CLOSED') end();
+          else if (msg[0] === 'CLOSED') { closed.push(typeof msg[2] === 'string' ? msg[2].slice(0, 200) : ''); end(); }
         };
       }
       if (!targets.length) finish();

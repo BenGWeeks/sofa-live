@@ -151,6 +151,8 @@ export interface PairingPool {
 export interface PoolOptions {
   /** Told of everything sent (publishing: which relays the event went to). */
   onSend?: (url: string, data: string) => void;
+  /** Told of every message received within the budget. */
+  onReceive?: (url: string, data: string) => void;
   /** Asked right before each send: false, and it is not sent (and onNotSent is told). */
   maySend?: () => boolean;
   onNotSent?: () => void;
@@ -158,7 +160,7 @@ export interface PoolOptions {
   maxMessageChars?: number;
 }
 
-export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, maySend, onNotSent, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
+export function pairingPool(relays: string[], onOverBudget: () => void, WS: typeof WebSocket = globalThis.WebSocket, { onSend, onReceive, maySend, onNotSent, maxMessageChars = MAX_MESSAGE_CHARS }: PoolOptions = {}): PairingPool {
   const allowed = new Set(relays.filter(relayAllowed).map((r) => normalizeURL(r)));
   const sockets = new Set<WebSocket>();
   let messages = 0, chars = 0, over = false, closed = false;
@@ -184,7 +186,8 @@ export function pairingPool(relays: string[], onOverBudget: () => void, WS: type
         if (over || closed) { m.stopImmediatePropagation(); return; }
         const size = typeof m.data === 'string' ? m.data.length : Infinity;
         chars += Math.max(64, size);
-        if (size > maxMessageChars || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); }
+        if (size > maxMessageChars || ++messages > PAIRING_MAX_MESSAGES || chars > PAIRING_MAX_CHARS) { m.stopImmediatePropagation(); overBudget(); return; }
+        if (typeof m.data === 'string') onReceive?.(ws.url, m.data);
       });
     }
   }
@@ -371,6 +374,8 @@ export interface PublishResult {
   failed: string[];
   /** Relays it was written to (an OK or not): none means it never left this TV. */
   sent: string[];
+  /** Relays that answered OK false (refused it, as opposed to no answer at all). */
+  rejected?: string[];
 }
 export interface PublishOptions {
   /** Abort: nothing more is sent, and what is known so far is returned at once. */
@@ -391,12 +396,24 @@ export const publishToRelays: Publisher = async (event, relays, { signal, WS, ma
   const targets = relays.filter(relayAllowed);
   const ok: string[] = [], failed: string[] = [];
   const sent = new Set<string>();
+  const refused = new Set<string>();
   const sentBy = (url: string, data: string) => { if (data.startsWith('["EVENT"') && data.includes(event.id)) sent.add(normalizeURL(url)); };
-  const result = () => ({ ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))) });
-  if (signal?.aborted || (mayPublish && !mayPublish())) return { ok: [], failed: targets, sent: [] };
+  // An explicit OK false for this event (a duplicate is no refusal: the relay has it).
+  const answeredBy = (url: string, data: string) => {
+    if (!data.startsWith('["OK"') || !data.includes(event.id)) return;
+    try {
+      const m = JSON.parse(data) as unknown[];
+      if (m[1] === event.id && m[2] === false && !(typeof m[3] === 'string' && m[3].startsWith('duplicate:'))) refused.add(normalizeURL(url));
+    } catch { /* not an OK */ }
+  };
+  const result = () => ({
+    ok: [...ok], failed: targets.filter((t) => !ok.includes(t)), sent: targets.filter((t) => sent.has(normalizeURL(t))),
+    rejected: targets.filter((t) => !ok.includes(t) && refused.has(normalizeURL(t))),
+  });
+  if (signal?.aborted || (mayPublish && !mayPublish())) return { ok: [], failed: targets, sent: [], rejected: [] };
   let stop = () => undefined as void;
   const stopped = new Promise<void>((resolve) => { stop = () => { close(); resolve(); }; signal?.addEventListener('abort', stop, { once: true }); });
-  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy, maySend: mayPublish, onNotSent: () => stop() });
+  const { pool, close } = pairingPool(targets, () => close(), WS, { onSend: sentBy, onReceive: answeredBy, maySend: mayPublish, onNotSent: () => stop() });
   try {
     const each = pool.publish(targets, event, { maxWait: 10_000 }).map((p, i) => p.then(() => { ok.push(targets[i]!); }, () => { failed.push(targets[i]!); }));
     await Promise.race([Promise.all(each), stopped]);

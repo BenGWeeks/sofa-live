@@ -27,6 +27,8 @@ const signed: EventTemplate[] = [];
 const sent: unknown[] = [];
 /** Set to hold the phone until a test lets it answer. */
 let phoneHold: Promise<void> | null = null;
+/** false: relays take it but none says OK. */
+let publishOk = true;
 
 async function start({ signedIn = true } = {}) {
   store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
@@ -41,7 +43,7 @@ async function start({ signedIn = true } = {}) {
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
     now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
     phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; return finalizeEvent(structuredClone(template), me.sk); },
-    publish: async (event, relays) => { sent.push(event); return { ok: relays, failed: [], sent: relays }; },
+    publish: async (event, relays) => { sent.push(event); return publishOk ? { ok: relays, failed: [], sent: relays } : { ok: [], failed: relays, sent: relays }; },
     locks: new FakeLocks() as unknown as LockManager, channel: null,
   });
   component = mount(App, { target: document.body });
@@ -81,7 +83,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.pause = () => undefined;
   HTMLMediaElement.prototype.load = () => undefined;
   history.replaceState(null, '');
-  signed.length = 0; sent.length = 0; phoneHold = null;
+  signed.length = 0; sent.length = 0; phoneHold = null; publishOk = true;
 });
 
 afterEach(() => {
@@ -249,6 +251,61 @@ describe('the Follow button', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(sent).toHaveLength(0);
     expect(toasts().filter((t) => /nothing was changed|Following|didn’t sign/.test(t))).toEqual([]);
+  });
+
+  it('GPT and Fable: once confirmed, a failure after leaving the player is still said', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    let answer!: () => void;
+    phoneHold = new Promise((r) => { answer = r; });
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(signed).toHaveLength(1));
+    app.router.back();
+    flushSync();
+    await vi.waitFor(() => expect($('play')).toBeNull());
+    reader.fail = true; // the read after signing fails
+    answer();
+    await vi.waitFor(() => expect(toasts().some((t) => /nothing was changed/.test(t))).toBe(true));
+    expect(sent).toHaveLength(0);
+  });
+
+  it('GPT: switched to another stream of the same host while the list is read: no question about the first', async () => {
+    await start();
+    reader.events.push(liveEvent(host, { d: 'b', title: 'Second goat cam', viewers: 20, streaming: 'https://tv.example.org/b2.m3u8' }));
+    await app.refresh();
+    await openPlayer(`${host.pk}:a`);
+    reader.hold = true;
+    const settled = prepareSettles();
+    click($('follow'));
+    await vi.waitFor(() => expect(reader.held.length).toBeGreaterThan(0));
+    app.router.replace({ ...(app.router.current.screen as Extract<Screen, { name: 'player' }>), key: `${host.pk}:b` });
+    flushSync();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Second goat cam'));
+    reader.hold = false;
+    while (reader.held.length) { reader.held.shift()!.release(); await new Promise((r) => setTimeout(r, 0)); }
+    await settled;
+    flushSync();
+    expect(dialogText()).not.toContain('Goat Farmer?');
+    expect(signed).toHaveLength(0);
+  });
+
+  it('GPT: no relay confirmed it; Follow again asks to send it again, and sends the same signed list (the phone isn’t asked again)', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    publishOk = false;
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts().some((t) => t.startsWith('Your change may not have been saved'))).toBe(true));
+    flushSync();
+    publishOk = true;
+    await ask('Follow Goat Farmer?');
+    expect(dialogText()).toContain('No relay has confirmed your last change');
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(signed).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect((sent[1] as { id: string }).id).toBe((sent[0] as { id: string }).id);
   });
 
   it('leaving the player after confirming still finishes the change', async () => {

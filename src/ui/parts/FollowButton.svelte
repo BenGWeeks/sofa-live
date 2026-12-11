@@ -5,10 +5,11 @@
    * list: N people, last changed …") so a wrong list would show; the first time, also that
    * follow lists are public. The question is bound to the pairing it was asked for, so a
    * sign-out or another account closes it. Then the app makes the one change, signed on the
-   * phone (see follow-change.ts). The first read belongs to this player and host: leaving (or
-   * another host) stops it, and no question is asked. Leaving the player after confirming still
-   * finishes the change; a sign-out stops it, and then nothing is said for the old account
-   * (except that a change already sent may not have been saved).
+   * phone (see follow-change.ts). The first read belongs to this player and this stream:
+   * leaving (or another stream, even the same host's) stops it, and no question is asked. Once
+   * confirmed, the change is finished even if the player is left, and how it went is always
+   * said; only a sign-out stops it, and then nothing is said for the old account (except that a
+   * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
   import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged } from '../../lib/app.svelte.ts';
@@ -28,7 +29,7 @@
   /** Say what went wrong, unless the account changed meanwhile (nothing is said for an old one, unless it may have been sent). */
   function sayWhy(e: unknown, pairing: string | null) {
     if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { app.toast(e.message, 'error'); return; }
-    if (app.pairing !== pairing || reading.signal.aborted) return;
+    if (app.pairing !== pairing) return;
     if (e instanceof PairingChanged || e instanceof FollowCancelled) app.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused || e instanceof NotAllowed || e instanceof SignatureRefused) app.toast(e.message, 'error');
     else if (e instanceof PairingOverBudget) app.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
@@ -40,24 +41,27 @@
     if (busy) return;
     busy = true;
     const pairing = app.pairing;
-    const host = stream.host, who = name;
+    const host = stream.host, key = stream.key, who = name;
     const action = following ? 'unfollow' : 'follow';
     app.toast('Reading your follow list');
     try {
       const plan = await app.prepareFollow(host, action, pairing, reading.signal);
       // Still this player, this host, this account: else no question (the viewer has moved on).
-      if (app.pairing !== pairing || reading.signal.aborted || stream.host !== host) return;
-      if (!plan.tags) { app.toast(action === 'follow' ? `You already follow ${who}` : `You don’t follow ${who}`); return; }
+      if (app.pairing !== pairing || reading.signal.aborted || stream.key !== key || stream.host !== host) return;
+      if (!plan.tags && !plan.resend) { app.toast(action === 'follow' ? `You already follow ${who}` : `You don’t follow ${who}`); return; }
       const verb = action === 'follow' ? 'Follow' : 'Unfollow';
       const first = !app.followExplained;
-      const list = `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, app.now())}.`;
+      const list = plan.resend
+        ? `No relay has confirmed your last change, which already ${action === 'follow' ? 'follows' : 'unfollows'} them: ${verb} sends it again.`
+        : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, app.now())}.`;
       app.router.openDialog({
         kind: 'confirm', title: `${verb} ${who}?`, confirmLabel: verb, pairing,
         body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
         onConfirm: () => { app.followIsExplained(); void run(plan, who); },
       });
     } catch (e) {
-      sayWhy(e, pairing);
+      // Before the question: nothing to say once the viewer has moved on.
+      if (!reading.signal.aborted) sayWhy(e, pairing);
     } finally {
       busy = false;
     }
