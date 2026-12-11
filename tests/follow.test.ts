@@ -1941,6 +1941,43 @@ describe('accounts: Follow across a switch', () => {
     expect(t.sent).toHaveLength(1);
   });
 
+  it('GPT (e): one window, Follow at the phone; Sign out of B (waits its turn), then Sign out of A asked and confirmed meanwhile: the Follow publishes, B goes, and A’s question is refused without stopping anything', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: null as Promise<void> | null };
+    const t = tv({ store, phone: async (tpl) => { if (held.wait) await held.wait; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const mine = t.app.pairing!, ofB = pairingId(t.app.accounts.find((x) => x.pubkey === B.pk)!);
+    held.wait = new Promise((r) => { answer = r; });
+    const following = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const outB = t.app.forgetAccount(ofB, mine, t.app.accountsRev()); // waits for the Follow
+    await new Promise((r) => setTimeout(r, 5));
+    const outA = t.app.forgetAccount(mine, mine, t.app.accountsRev()); // asked and confirmed while B's waits
+    await new Promise((r) => setTimeout(r, 5));
+    answer();
+    expect(await following).toBe('followed');
+    expect(t.sent).toHaveLength(1);
+    expect(await outB).toBe('signed-out');
+    expect(await outA).toBe('changed'); // B's removal came first: asked before it, so asked again
+    expect(t.app.account?.pubkey).toBe(me.pk);
+    expect(t.app.accounts.map((x) => x.pubkey)).toEqual([me.pk]);
+  });
+
+  it('two requests of this window in turn: a second still valid once the first is done goes ahead', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: async (tpl) => finalizeEvent(structuredClone(tpl), me.sk) });
+    await t.app.start();
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const [one, two] = await Promise.all([t.app.switchTo(B.pk), t.app.switchTo(me.pk)]);
+    expect([one, two]).toEqual(['switched', 'switched']);
+    expect(t.app.account?.pubkey).toBe(me.pk);
+  });
+
   it('a refused or stale request of each kind stops nothing: the Follow at the phone goes on and is sent', async () => {
     const store = new Map<string, string>();
     let answer!: () => void;

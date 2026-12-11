@@ -477,8 +477,7 @@ export class LiveApp {
    */
   async switchTo(pubkey: string): Promise<'switched' | 'gone' | 'not-saved'> {
     this.reconcileAccount();
-    if (this.account?.pubkey === pubkey) return 'switched'; // nothing to stop for the one already active
-    // Its follow change is told to stop at once (#waitForFollow); any other signing stops at the switch.
+    // Already the active one (when its turn comes): 'switched', with nothing stopped (the dry run).
     const done = await this.#changeAccounts<'gone' | 'switched'>((active, list) => {
       const to = list.find((a) => a.pubkey === pubkey);
       if (!to) return 'gone' as const;
@@ -505,11 +504,24 @@ export class LiveApp {
    * none), or a result given back as it is. 'not-saved' if storage wouldn't take it: then
    * nothing has changed (the list is put back if the active account couldn't be written).
    * `decide` is run first on what is stored, before anything is stopped or waited for: a request
-   * it refuses stops nothing (each time round, too). Every change of accounts goes this way,
+   * it refuses stops nothing (each time round, too). This window's requests wait for each other
+   * before that, so a refusal is never caused by one of its own still waiting its turn. Every change of accounts goes this way,
    * except the "Phone not answering" mark (#markSilent), which is written while a follow change
    * may hold the lock (it is asking the phone), and which changes no pairing.
    */
-  async #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, { stop = true } = {}): Promise<R | 'done' | 'not-saved'> {
+  #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, options: { stop?: boolean } = {}): Promise<R | 'done' | 'not-saved'> {
+    // This window's changes of accounts one at a time: each is checked (and stops anything) only
+    // once the one before has finished, so it sees what that one did (another window's are
+    // caught by the checks themselves).
+    const run = this.#accountsQueue.then(() => this.#changeAccountsNow(decide, options));
+    this.#accountsQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /** This window's changes of accounts, in turn (see #changeAccounts). */
+  #accountsQueue: Promise<void> = Promise.resolve();
+
+  async #changeAccountsNow<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R, { stop = true }: { stop?: boolean }): Promise<R | 'done' | 'not-saved'> {
     /** `decide` on what is stored now, written nowhere: a refusal (stale, gone, full...) is given back before anything is stopped. */
     const dryRun = (): R | 'not-saved' | typeof GO => {
       let list: PairedAccount[];

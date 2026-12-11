@@ -77,7 +77,8 @@ only. Nothing is posted, zapped or reacted to from the TV.
   is saved (checked under the lock), whatever happened meanwhile, even a switch undone since,
   nothing is done and it says "Signed-in account changed". (A "Phone not answering" mark isn't
   counted: it changes no pairing.) A request refused like this stops nothing: a Follow under way
-  goes on. Add account and Pair again also close (and their code is cancelled) at the first
+  goes on. One window's requests are taken one at a time (a sign-out waiting for a Follow to
+  finish, then another asked meanwhile), each checked only once the one before is done. Add account and Pair again also close (and their code is cancelled) at the first
   change they see; Try again counts from then. A sign-out that has to wait for a
   follow change to finish says "Signing out…" meanwhile. Settings → **Accounts** opens the same
   menu.
