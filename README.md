@@ -155,10 +155,11 @@ The steps:
    clock ahead). If that would put it more than 10 minutes past now, it is refused ("Your follow
    list is dated ahead of this TV's clock"): a list dated far in the future could not be
    replaced by any other app until then. How old K is doesn't matter. One check that the TV's
-   clock isn't an hour or more ahead: something from someone else dated within the last hour by
-   it must have been seen (a live stream, a chat message, this session), or else, before your
-   phone is asked, the configured relays are asked for a few notes (kind 1) from the last hour;
-   one from someone else, with a good signature, is enough. None: "Couldn't check this TV's
+   clock isn't an hour or more ahead: something from someone other than whoever is signed in,
+   dated within the last hour by it and no more than 10 minutes ahead, must have been seen (a
+   live stream, a chat message, this session), or else, before your phone is asked, the
+   configured relays are asked for a few notes (kind 1) dated so; one from someone else, with a
+   good signature, is enough. None: "Couldn't check this TV's
    clock against the relays". A change of this TV's own, unconfirmed and dated more than 10
    minutes ahead (made while the clock was fast), is never sent again: K goes back, as if every
    relay had refused it.
@@ -199,7 +200,9 @@ list was changed in another app while a change from this TV was unconfirmed") an
 nothing until a newer list settles it ("Make any follow change in another app, then try
 again"), or a relay is seen to hold this TV's change (then the relays keep it, and the other is
 already lost). Nothing is sent from this TV meanwhile, not even the unconfirmed change. The
-same holds for a second unconfirmed change on top of a first: a list crossing the first counts.
+same holds for a second unconfirmed change on top of a first: a list crossing the first counts,
+until a relay is seen to hold the first. Up to 8 unconfirmed changes in a row can each be gone
+back from; a ninth, never sent, can't (it stays, and is sent again with the next Follow).
 
 Sign-out, and signing in as someone else, take the same lock first: in any window, a change
 under way is told to stop, and the sign-out waits until it has (or has finished sending); a

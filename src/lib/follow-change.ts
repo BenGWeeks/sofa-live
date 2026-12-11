@@ -109,8 +109,8 @@ export interface FollowHost {
   publish: Publisher;
   /** K (the follow list) changed for `pubkey`: the follows row. */
   knownChanged(pubkey: string, known: Known): void;
-  /** The newest created_at of any checked event not by the signed-in person (this session): the clock check. */
-  newestEventAt(): number;
+  /** Was a checked event by someone other than `pubkey`, dated from `since` to `until`, seen this session? (The clock check.) */
+  seenFromOthers(pubkey: string, since: number, until: number): boolean;
 }
 
 /** One relay's answer to one question. */
@@ -371,16 +371,18 @@ export class FollowEditor {
 
   /**
    * This TV's clock is trusted, but not when it is an hour or more ahead: one checked note from
-   * someone else, dated within the last hour by this clock, says it isn't. Already seen this
-   * session (anything checked: streams, chat), no question is asked.
+   * someone else (not whoever is signed in now), dated within the last hour by this clock and no
+   * more than 10 minutes ahead of it, says it isn't. Already seen this session (anything checked:
+   * streams, chat), no question is asked.
    */
   async #clockChecked(pubkey: string, signal: AbortSignal): Promise<void> {
-    const since = this.#host.now() - 3600;
-    if (this.#host.newestEventAt() >= since) return;
-    const { events } = await this.#host.reader.query(this.#host.relays(), [{ kinds: [1], since, limit: 3 }], { signal, maxEventsPerRelay: 3, maxChars: 300_000 })
+    const now = this.#host.now(), since = now - 3600, until = now + MAX_AHEAD_S;
+    if (this.#host.seenFromOthers(pubkey, since, until)) return;
+    const { events } = await this.#host.reader.query(this.#host.relays(), [{ kinds: [1], since, until, limit: 3 }], { signal, maxEventsPerRelay: 3, maxChars: 300_000 })
       .catch(() => ({ events: [] as Event[] }));
     if (signal.aborted) throw new FollowCancelled('Cancelled');
-    if (!events.some((e) => e.kind === 1 && e.pubkey !== pubkey && e.created_at >= since && this.#host.verify(e))) throw new FollowRefused(CLOCK_UNCHECKED);
+    const fits = (e: Event) => e.kind === 1 && e.pubkey !== pubkey && e.created_at >= since && e.created_at <= until && this.#host.verify(e);
+    if (!events.some(fits)) throw new FollowRefused(CLOCK_UNCHECKED);
   }
 
   async #commitHeld(plan: FollowPlan, account: Paired, signal: AbortSignal): Promise<FollowDone> {

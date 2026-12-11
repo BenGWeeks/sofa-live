@@ -162,8 +162,8 @@ export class LiveApp {
   /** What each kept announcement says, by event id: worked out (host proof checked) once, as it is kept. */
   #described = new Map<string, Described>();
   #toastId = 0;
-  /** The newest created_at of any event checked (not the signed-in person's own). */
-  #newestSeenAt = 0;
+  /** The newest checked events (no more than 10 minutes ahead of this TV's clock when seen), by two different people at most. */
+  #recent: { pubkey: string; at: number }[] = [];
   #phone: PhoneSigner;
   #publish: Publisher;
   /** Signatures being asked of the phone: stopped at once on sign out. */
@@ -178,11 +178,11 @@ export class LiveApp {
     this.reader = deps.reader ?? new SocketReader();
     this.storage = deps.storage ?? globalThis.localStorage;
     this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-    // Every event checked also says the relays are live by this TV's clock (Follow's clock check): anyone's but the signed-in person's own (this TV may have dated those).
+    // Every event checked also says how late it is out there, by this TV's clock (Follow's clock check).
     const check = deps.verify ?? signedEvent;
     this.verify = (e) => {
       const good = check(e);
-      if (good && e.created_at > this.#newestSeenAt && e.pubkey !== this.account?.pubkey) this.#newestSeenAt = e.created_at;
+      if (good) this.#sawAt(e.pubkey, e.created_at);
       return good;
     };
     this.#config = deps.config ?? fetchConfig;
@@ -197,7 +197,7 @@ export class LiveApp {
       },
       publish: (event, relays, options) => this.#publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
-      newestEventAt: () => this.#newestSeenAt,
+      seenFromOthers: (pubkey, since, until) => this.#recent.some((r) => r.pubkey !== pubkey && r.at >= since && r.at <= until),
     }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
     // Another window signing out (or in as someone else) asks this one to stop its follow change.
     this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);
@@ -353,6 +353,15 @@ export class LiveApp {
   /** Lookups waiting or under way (tests). */
   get lookups(): { waiting: number; running: number } {
     return { waiting: this.#lookups.length, running: this.#running };
+  }
+
+  /** Keep the two newest people seen (so at least one is someone other than whoever is signed in by then). */
+  #sawAt(pubkey: string, at: number): void {
+    if (at > this.now() + 600) return;
+    const mine = this.#recent.find((r) => r.pubkey === pubkey);
+    if (mine) { if (at > mine.at) mine.at = at; } else this.#recent.push({ pubkey, at });
+    this.#recent.sort((a, b) => b.at - a.at);
+    this.#recent.length = Math.min(this.#recent.length, 2);
   }
 
   /** The signed-in person's profile and follow list. */

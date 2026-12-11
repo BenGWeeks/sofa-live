@@ -1643,6 +1643,91 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
   });
 });
 
+describe('round six: chains and the clock (GPT report f)', () => {
+  /** [A] on every relay; Follow B, then Follow C, each sent with no OK. */
+  async function twoUncertain(now = NOW) {
+    const t = tv({ now });
+    t.relays.notes = [note(now - 60)];
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    await expect(change(t, B.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    return t;
+  }
+
+  it('GPT: two unconfirmed changes, a list crossing the first, then the first confirmed (either order): the conflict is settled, and the second can be sent again', async () => {
+    for (const order of ['crossed first', 'confirmed first']) {
+      const t = await twoUncertain();
+      const [first, second] = [t.sent[0]!.event, t.sent[1]!.event];
+      const crossed = follows([A, D], NOW - 50);
+      t.relays.startup = order === 'crossed first' ? [crossed] : [first];
+      await t.app.loadAccountData();
+      t.relays.startup = order === 'crossed first' ? [first] : [crossed];
+      await t.app.loadAccountData();
+      expect(t.known()!.conflict, order).toBeNull();
+      expect(t.known()!.list.id).toBe(second.id);
+      t.publish = async (_e, to) => ({ ok: to, failed: [], sent: to });
+      const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+      expect(plan.resend).toBe(true);
+      expect(await t.app.commitFollow(plan)).toBe('followed');
+      expect(t.sent.at(-1)!.event.id).toBe(second.id);
+    }
+  });
+
+  it('GPT: three unconfirmed changes; a relay sending back this TV’s own first one is no conflict', async () => {
+    const t = await twoUncertain();
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    t.relays.startup = [t.sent[0]!.event];
+    await t.app.loadAccountData();
+    expect(t.known()!.conflict).toBeNull();
+    expect(t.known()!.list.id).toBe(t.sent[2]!.event.id);
+    expect((await t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).resend).toBe(true);
+  });
+
+  it('GPT: two changes in a row made while the clock was fast: each, sent again with the clock right, goes back in turn, to the list before both', async () => {
+    const t = await twoUncertain(NOW + 7200);
+    const fixed = tv({ store: t.store, net: t.relays });
+    t.relays.notes = [note()];
+    await fixed.app.start();
+    for (const who of [C, B]) {
+      const plan = await fixed.app.prepareFollow(who.pk, 'follow', fixed.app.pairing);
+      expect(plan.resend).toBe(true);
+      await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
+    }
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    expect(fixed.sent).toHaveLength(0);
+    expect(await change(fixed, D.pk, 'follow')).toBe('followed');
+    expect(pks(fixed.asked[0]!.tags)).toEqual([A.pk, D.pk]);
+  });
+
+  it('GPT: the clock check counts nothing dated more than 10 minutes ahead (a note dated tomorrow, or a stream), and nothing by whoever is signed in now, even if seen before they signed in', async () => {
+    const t = tv();
+    t.relays.notes = [note(NOW + 86_400)];
+    t.relays.live = [liveEvent(host, { at: NOW + 86_400 })];
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CLOCK_UNCHECKED);
+    const u = tv({ account: null });
+    u.relays.notes = [];
+    u.relays.live = [liveEvent(me, { at: NOW - 600 })]; // their own stream, seen before signing in
+    await u.app.start();
+    expect(await u.app.signIn({ pubkey: me.pk, session: SESSION })).toBe(true);
+    u.relays.all([follows([A], NOW - 100)]);
+    await expect(change(u, C.pk, 'follow')).rejects.toThrow(CLOCK_UNCHECKED);
+    u.relays.notes = [note(NOW + 600)]; // up to 10 minutes ahead is fine
+    expect(await change(u, C.pk, 'follow')).toBe('followed');
+    // Events dated tomorrow by two people (chat, say) never push out a good one seen this session.
+    const v = tv();
+    v.relays.notes = [];
+    await v.app.start();
+    const chat = (by: typeof host, at: number) => finalizeEvent({ kind: 1311, created_at: at, tags: [], content: 'hi' }, by.sk);
+    for (const e of [chat(friend, NOW - 600), chat(host, NOW + 86_400), chat(other, NOW + 86_400)]) expect(v.app.verify(e)).toBe(true);
+    v.relays.all([follows([A], NOW - 100)]);
+    expect(await change(v, C.pk, 'follow')).toBe('followed');
+  });
+});
+
 describe('the follows row', () => {
   it('GPT: after a change, an older list from a slower read never takes the row back', async () => {
     const t = tv();
