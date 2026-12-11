@@ -4,7 +4,7 @@
    * never answers can take minutes to give an error.
    */
   export const SLOW_MS = 6000;
-  /** Loaded but still decoding after this long: shown anyway if it has a size. */
+  /** Loaded but still decoding after this long: shown anyway if it has a size, else it has failed. */
   export const DECODE_MS = 1000;
   /** How much of a picture must be in sight to count: the observer's threshold and the test are the same. */
   const IN_SIGHT = 0.01;
@@ -26,6 +26,8 @@
     delete(url: string) { this.urls.delete(url); },
     clear() { this.urls.clear(); },
   };
+  // Once for the session, so a reconnect is heard even while no Artwork is on screen.
+  if (typeof window !== 'undefined') window.addEventListener('online', () => knownBad.clear());
 
   /** One picture of the pair, for as long as its URL stays in the pair. */
   class Picture {
@@ -47,12 +49,14 @@
    * of its own (always painted underneath) with its title on it, also while the picture loads.
    * Both are public https only, checked when the event was read.
    *
-   * - A picture that gives an error (or won't decode) is not tried again, so an error can't loop,
-   *   while it stays the stream's image or thumb, or until the TV is back online. A stream update
-   *   forgets only the URLs it drops: one that stays keeps its element and what is known of it; a
-   *   new one gets a fresh try.
-   * - A picture on show that an update replaces stays underneath, on its own element, until the
-   *   new one loads, fails or goes slow: no blink.
+   * - A picture that gives an error (or won't decode, and has no size) is not tried again, so an
+   *   error can't loop, while it stays the stream's image or thumb, or until the TV is back online.
+   *   A stream update forgets only the URLs it drops: one that stays keeps its element and what is
+   *   known of it; a new one gets a fresh try.
+   * - Whatever replaces a loaded picture on show (an update, a retry once back online, or the next
+   *   picture when the new one fails or goes slow), the loaded one stays underneath, on its own
+   *   element, until one on top has loaded or there is none: no blink. Not across streams (the
+   *   Player's cover on Up and Down): another stream's picture is never kept.
    * - A slow one (in sight SLOW_MS in a row, and not a byte of it yet) only steps aside: the next
    *   picture shows, while the slow one keeps loading, hidden, and takes its place if it arrives.
    *   Slow or failed this session (knownBad): a fresh try starts out of sight, without the wait.
@@ -63,11 +67,13 @@
   import { fallbackGradient, type LiveStream } from '../../lib/live/streams.ts';
   let { stream, big = false }: { stream: LiveStream; big?: boolean } = $props();
 
-  // Kept between runs (plain, so they are bookkeeping, not dependencies).
+  // Kept between runs (plain, so they are bookkeeping, not dependencies). `pictures` is the only
+  // writer of `known`, and `view` the only writer of `lastKey`, `onShow` and `under`: written
+  // anywhere else, they would go stale, as nothing re-runs for them.
   let known = new Map<string, Picture>(); // the same Picture for a URL as long as it stays in the pair
-  let before: Picture[] = []; // the pair `view` last saw
+  let lastKey: string | undefined; // the stream `view` last saw
   let onShow: Picture | undefined; // what was on show (loaded) after the last run of `view`
-  let under: { pic: Picture; until: Picture } | null = null; // on show before an update, until `until` is decided
+  let under: Picture | null = null; // a loaded picture kept underneath while the one on top loads
 
   // (Made apart from `view`: state made in a derived isn't a dependency of that same run.)
   const pictures = $derived.by(() => {
@@ -80,22 +86,22 @@
   });
 
   const view = $derived.by(() => {
-    const changed = pictures.length !== before.length || pictures.some((p, i) => p !== before[i]);
-    before = pictures;
+    const sameStream = stream.key === lastKey;
+    lastKey = stream.key;
     const tried = pictures.filter((p) => p.status !== 'failed');
     // The first that has loaded, or is still within its time.
     const shown = tried.find((p) => p.loaded || p.status !== 'slow');
-    if (changed && onShow?.loaded && shown && shown !== onShow && !shown.loaded) under = { pic: onShow, until: shown };
-    if (under && (under.until !== shown || shown.loaded || !under.pic.loaded)) under = null;
-    onShow = under ? under.pic : shown?.loaded ? shown : undefined;
+    // What was on show stays underneath while the one now on top is still loading.
+    const prev = under ?? onShow;
+    under = sameStream && prev?.loaded && prev.status !== 'failed' && shown && shown !== prev && !shown.loaded ? prev : null;
+    onShow = under ?? (shown?.loaded ? shown : undefined);
     // Up to the one shown: those before it are slow ones, still loading out of sight.
     const kept = shown ? tried.slice(0, tried.indexOf(shown) + 1) : tried;
-    return { shown, under: under?.pic, kept: under ? [under.pic, ...kept.filter((p) => p !== under!.pic)] : kept };
+    return { shown, under, kept: under ? [under, ...kept.filter((p) => p !== under)] : kept };
   });
 
-  /** Back online: what failed for want of a network gets another try, and nothing is known bad. */
+  /** Back online: what failed for want of a network gets another try (knownBad is cleared above). */
   function online() {
-    knownBad.clear();
     for (const p of known.values()) if (p.status === 'failed') p.status = 'trying';
   }
 
@@ -104,19 +110,22 @@
     let timer: ReturnType<typeof setTimeout> | undefined;
     let decodeTimer: ReturnType<typeof setTimeout> | undefined;
     let io: IntersectionObserver | null = null;
-    let decoding = false, settled = false;
+    let decoding = false, settled = false, gone = false;
     const stop = () => { clearTimeout(timer); timer = undefined; io?.disconnect(); io = null; };
     const settle = () => { settled = true; stop(); clearTimeout(decodeTimer); };
     const ready = () => { if (settled) return; settle(); pic.loaded = true; knownBad.delete(pic.url); };
-    const failed = () => { if (settled) return; settle(); knownBad.add(pic.url); pic.status = 'failed'; };
+    // An error is final, even after it seemed to load (while the element is still on the page).
+    const failed = () => { if (gone) return; settle(); knownBad.add(pic.url); pic.status = 'failed'; };
+    // Not decoded (in time, or at all): one with a size can be painted; one without has failed.
+    const undecoded = () => { if (settled) return; if (el.naturalWidth > 0) ready(); else failed(); };
     const loaded = () => {
       if (settled || decoding) return;
       stop();
       if (typeof el.decode !== 'function') return ready();
-      // Shown once decoded, so taking over leaves no empty frame; one that won't decode has failed.
+      // Shown once decoded, so taking over leaves no empty frame.
       decoding = true;
-      decodeTimer = setTimeout(() => { if (el.naturalWidth > 0) ready(); }, DECODE_MS);
-      el.decode().then(ready, failed);
+      decodeTimer = setTimeout(undecoded, DECODE_MS);
+      el.decode().then(ready, undecoded);
     };
     el.addEventListener('load', loaded);
     el.addEventListener('error', failed);
@@ -130,7 +139,9 @@
           if (e.isIntersecting && e.intersectionRatio >= IN_SIGHT) {
             timer ??= setTimeout(() => {
               stop();
-              if (el.naturalWidth > 0) return; // the host answered and its bytes are coming: not slow
+              // The host answered and its bytes are coming: not slow. (So a transfer that stalls
+              // after the size is known never steps aside; only an error would end it.)
+              if (el.naturalWidth > 0) return;
               knownBad.add(pic.url);
               pic.status = 'slow';
             }, SLOW_MS);
@@ -141,6 +152,7 @@
     }
     return {
       destroy() {
+        gone = true;
         settle();
         pic.loaded = false;
         el.removeEventListener('load', loaded);

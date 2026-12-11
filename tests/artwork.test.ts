@@ -137,6 +137,42 @@ describe('Artwork: image, then thumb, then the gradient', () => {
     expect(placeholder()).toBeNull();
   });
 
+  it('another stream (the Player’s Up and Down): the old cover goes at once, and the title shows while the new picture loads', () => {
+    const props = show(stream());
+    const old = img()!;
+    load(old);
+    props.stream = stream({ key: 'k2', title: 'Other Radio', image: 'https://image.example.org/b.jpg', thumb: '' });
+    flushSync();
+    expect(under()).toBeNull();
+    expect(old.isConnected).toBe(false);
+    expect(placeholder()).toBe('Other Radio');
+  });
+
+  it('back online: the retried image loads on top of the working thumb, which stays underneath until it has', () => {
+    show(stream());
+    fail();
+    const thumb = img()!;
+    load(thumb);
+    window.dispatchEvent(new Event('online'));
+    flushSync();
+    expect(shown()).toBe(IMAGE);
+    expect(under()).toBe(thumb);
+    expect(placeholder()).toBeNull();
+    load();
+    expect(under()).toBeNull();
+    expect(shown()).toBe(IMAGE);
+  });
+
+  it('back online while no Artwork is on screen: still nothing known bad when one is shown again', () => {
+    show(stream());
+    fail();
+    expect(knownBad.has(IMAGE)).toBe(true);
+    hide();
+    window.dispatchEvent(new Event('online'));
+    show(stream());
+    expect(shown()).toBe(IMAGE);
+  });
+
   it('back online: what failed gets another try, and nothing is known bad', () => {
     show(stream());
     fail();
@@ -277,6 +313,23 @@ describe('Artwork: a picture whose host never answers', () => {
     expect(shown()).toBe(IMAGE);
     expect(watching()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the new picture goes slow while the old one is underneath: the old one stays under the next', () => {
+    const props = show(stream({ image: '' }));
+    const old = img()!;
+    load(old); // THUMB, on show
+    props.stream = stream({ thumb: THUMB2 }); // IMAGE and THUMB2, neither loaded
+    flushSync();
+    expect(under()).toBe(old);
+    see(img());
+    wait(); // IMAGE goes slow: THUMB2 on top now
+    expect(shown()).toBe(THUMB2);
+    expect(under()).toBe(old);
+    expect(placeholder()).toBeNull();
+    load();
+    expect(under()).toBeNull();
+    expect(old.isConnected).toBe(false);
   });
 
   it('a picture once loaded, on a fresh element (after an update), gets a deadline again', () => {
@@ -581,20 +634,44 @@ describe('Artwork: shown once decoded', () => {
     expect(imgOf(IMAGE)).toBeNull();
   });
 
-  it('still decoding after DECODE_MS: shown if it has a size, else it waits for the decode', async () => {
-    const pending = stubDecode();
+  it('still decoding after DECODE_MS with no size: failed, the thumb stays', () => {
+    stubDecode();
     const el = slowImage();
     vi.useFakeTimers();
     load(el);
     vi.advanceTimersByTime(DECODE_MS);
     flushSync();
-    expect(shown()).toBe(THUMB); // no size yet
-    Object.defineProperty(el, 'naturalWidth', { value: 640 });
-    load(el); // (a second load is ignored)
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+    expect(knownBad.has(IMAGE)).toBe(true);
     vi.useRealTimers();
-    pending[0]!.resolve();
+  });
+
+  it('a decode that fails, for a picture with a size: shown (it can be painted)', async () => {
+    const pending = stubDecode();
+    const el = slowImage();
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    load(el);
+    pending[0]!.reject(new Error('EncodingError'));
     await settle();
     expect(shown()).toBe(IMAGE);
+  });
+
+  it('shown at DECODE_MS for its size, then a real error from its element: failed after all, and the thumb comes back', () => {
+    stubDecode();
+    const el = slowImage();
+    vi.useFakeTimers();
+    Object.defineProperty(el, 'naturalWidth', { value: 640 });
+    load(el);
+    vi.advanceTimersByTime(DECODE_MS);
+    flushSync();
+    expect(shown()).toBe(IMAGE);
+    expect(imgOf(THUMB)).toBeNull();
+    fail(el);
+    expect(shown()).toBe(THUMB);
+    expect(imgOf(IMAGE)).toBeNull();
+    expect(knownBad.has(IMAGE)).toBe(true);
+    vi.useRealTimers();
   });
 
   it('still decoding after DECODE_MS, with a size: shown', () => {
