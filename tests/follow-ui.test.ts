@@ -8,7 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
-import { ACCOUNT_KEY } from '../src/lib/nostr/account.ts';
+import { ACCOUNT_KEY, PHONE_SILENT, PhoneSilent } from '../src/lib/nostr/account.ts';
 import type { Screen } from '../src/lib/nav/router.svelte.ts';
 import { signedEvent } from '../src/lib/nostr/reader.ts';
 import App from '../src/ui/App.svelte';
@@ -29,6 +29,8 @@ const sent: unknown[] = [];
 let phoneHold: Promise<void> | null = null;
 /** false: relays take it but none says OK. */
 let publishOk = true;
+/** Set: the phone gives this instead of signing. */
+let phoneFails: Error | null = null;
 
 async function start({ signedIn = true, list = true } = {}) {
   store = new Map(signedIn ? [[ACCOUNT_KEY, JSON.stringify({ pubkey: me.pk, pairedAt: 1, session: SESSION, approvedAt: null })]] : []);
@@ -42,7 +44,7 @@ async function start({ signedIn = true, list = true } = {}) {
   app = resetApp({
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
     now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
-    phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; return finalizeEvent(structuredClone(template), me.sk); },
+    phone: async (_account, template) => { signed.push(structuredClone(template)); if (phoneHold) await phoneHold; if (phoneFails) throw phoneFails; return finalizeEvent(structuredClone(template), me.sk); },
     publish: async (event, relays) => { sent.push(event); return publishOk ? { ok: relays, failed: [], sent: relays } : { ok: [], failed: relays, sent: relays }; },
     locks: new FakeLocks() as unknown as LockManager, channel: null,
   });
@@ -83,7 +85,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.pause = () => undefined;
   HTMLMediaElement.prototype.load = () => undefined;
   history.replaceState(null, '');
-  signed.length = 0; sent.length = 0; phoneHold = null; publishOk = true;
+  signed.length = 0; sent.length = 0; phoneHold = null; publishOk = true; phoneFails = null;
 });
 
 afterEach(() => {
@@ -251,6 +253,22 @@ describe('the Follow button', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(sent).toHaveLength(0);
     expect(toasts().filter((t) => /nothing was changed|Following|didn’t sign/.test(t))).toEqual([]);
+  });
+
+  it('the phone doesn’t answer: says to pair again (no “so nothing was changed” tacked on), and the account is marked', async () => {
+    await start();
+    await openPlayer(`${host.pk}:a`);
+    await ask('Follow Goat Farmer?');
+    phoneFails = new PhoneSilent();
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain(PHONE_SILENT));
+    expect(sent).toHaveLength(0);
+    expect(app.accounts[0]!.silent).toBe(true);
+    phoneFails = null;
+    await ask('Follow Goat Farmer?');
+    click(buttonNamed('Follow'));
+    await vi.waitFor(() => expect(toasts()).toContain('Following Goat Farmer'));
+    expect(app.accounts[0]!.silent).toBe(false);
   });
 
   it('GPT and Fable: once confirmed, a failure after leaving the player is still said', async () => {

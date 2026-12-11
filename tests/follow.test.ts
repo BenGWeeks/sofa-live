@@ -1841,6 +1841,118 @@ describe('across windows', () => {
   });
 });
 
+describe('accounts: Follow across a switch', () => {
+  const B_SESSION = { ...SESSION, clientSecret: 'd'.repeat(64) };
+  /** The phone signs as whoever is active in `store` (each person's own phone), unless held. */
+  const phoneFor = (store: Map<string, string>, held?: { wait: Promise<void> | null }) => async (tpl: EventTemplate) => {
+    if (held?.wait) await held.wait;
+    const pk = (JSON.parse(store.get(ACCOUNT_KEY)!) as Account).pubkey;
+    return finalizeEvent(structuredClone(tpl), pk === B.pk ? B.sk : me.sk);
+  };
+
+  it('each account’s change is built on its own K: B’s never carries A’s list, and A’s K is untouched by B’s', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100), list([['p', C.pk]], NOW - 100, '', B)]);
+    t.relays.startup = [list([['p', C.pk]], NOW - 100, '', B)]; // what B's sign-in reads
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    const mine = t.known()!.list;
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([C.pk])));
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    expect(t.asked.at(-1)!.tags).toEqual([['p', C.pk], ['p', host.pk]]);
+    expect(t.sent.at(-1)!.event.pubkey).toBe(B.pk);
+    expect(loadKnown(memory(store), 3, B.pk, signedEvent)!.list.id).toBe(t.sent.at(-1)!.event.id);
+    expect(t.known()!.list.id).toBe(mine.id); // A's K as it was
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([A.pk, host.pk])));
+  });
+
+  it('a switch while the phone is asked stops the change: nothing is sent, and the switch waits for it to stop', async () => {
+    const store = new Map<string, string>();
+    let answer!: () => void;
+    const held = { wait: new Promise<void>((r) => { answer = r; }) as Promise<void> | null };
+    const t = tv({ store, phone: phoneFor(store, held) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    const pending = change(t, host.pk, 'follow');
+    await vi.waitFor(() => expect(t.asked).toHaveLength(1));
+    const switching = t.app.switchTo(B.pk);
+    await new Promise((r) => setTimeout(r, 10));
+    expect((JSON.parse(store.get(ACCOUNT_KEY)!) as Account).pubkey).toBe(me.pk); // waiting its turn
+    answer();
+    await expect(pending).rejects.toBeInstanceOf(FollowCancelled);
+    expect(await switching).toBe('switched');
+    expect(t.sent).toEqual([]);
+    expect(t.known()!.list.tags).toEqual([['p', A.pk]]);
+  });
+
+  it('a change worked out for A, committed once B is active: refused, nothing signed or sent; back as A, never on B’s list', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100), list([['p', C.pk]], NOW - 100, '', B)]);
+    t.relays.startup = [list([['p', C.pk]], NOW - 100, '', B)]; // what B's sign-in reads
+    const plan = await t.app.prepareFollow(host.pk, 'follow', t.app.pairing);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    await vi.waitFor(() => expect(t.app.follows).toEqual(new Set([C.pk])));
+    await expect(t.app.commitFollow(plan)).rejects.toBeInstanceOf(FollowCancelled);
+    expect(await t.app.switchTo(me.pk)).toBe('switched'); // A again: the plan was for A's earlier turn, but A's pairing is the same
+    // Still A's change, read again under A's lock and built on A's own K: never on B's list.
+    expect(await t.app.commitFollow(plan)).toBe('followed');
+    expect(t.sent.map((x) => x.event.tags)).toEqual([[['p', A.pk], ['p', host.pk]]]);
+    expect(t.sent.every((x) => x.event.pubkey === me.pk)).toBe(true);
+    expect(loadKnown(memory(store), 3, B.pk, signedEvent)!.list.tags).toEqual([['p', C.pk]]);
+  });
+
+  it('a switch while the lists are being read stops the read: no question is asked', async () => {
+    const store = new Map<string, string>();
+    const t = tv({ store, phone: phoneFor(store) });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 100)]);
+    expect(await t.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await t.app.switchTo(me.pk)).toBe('switched');
+    let let_go!: () => void;
+    t.relays.hold = new Promise((r) => { let_go = r; });
+    const reading = t.app.prepareFollow(host.pk, 'follow', t.app.pairing);
+    await vi.waitFor(() => expect(t.relays.signals.length).toBeGreaterThan(0));
+    expect(await t.app.switchTo(B.pk)).toBe('switched');
+    expect(t.relays.signals.every((x) => x!.aborted)).toBe(true);
+    let_go();
+    await expect(reading).rejects.toBeInstanceOf(FollowCancelled);
+    expect(t.asked).toEqual([]);
+  });
+
+  it('a switch in another window while this one sends: each send checks the active account, and the sending stops', async () => {
+    const store = new Map<string, string>(), locks = new FakeLocks(), net = new Relays(), bus = new FakeBus();
+    const one = tv({ store, locks, net, bus, phone: phoneFor(store) });
+    const two = tv({ store, locks, net, bus, phone: phoneFor(store) });
+    await one.app.start();
+    await two.app.start();
+    net.all([follows([A], NOW - 100)]);
+    expect(await two.app.signIn({ pubkey: B.pk, session: B_SESSION })).toBe(true);
+    expect(await two.app.switchTo(me.pk)).toBe('switched');
+    one.app.reconcileAccount();
+    let release!: () => void;
+    one.publish = (_e, to, options) => new Promise((resolve) => {
+      release = () => resolve({ ok: [to[0]!], failed: [], sent: to });
+      options?.signal?.addEventListener('abort', () => resolve({ ok: [], failed: to, sent: [] }), { once: true });
+    });
+    const pending = change(one, host.pk, 'follow');
+    await vi.waitFor(() => expect(one.sent).toHaveLength(1));
+    expect(one.sent[0]!.mayPublish!()).toBe(true);
+    const switching = two.app.switchTo(B.pk);
+    await expect(pending).rejects.toBeInstanceOf(FollowCancelled); // told to stop over the bus
+    expect(await switching).toBe('switched');
+    expect(one.sent[0]!.mayPublish!()).toBe(false);
+    release();
+    expect(one.sent).toHaveLength(1);
+  });
+});
+
 describe('the real reader, over fake sockets', () => {
   /** Each relay answers a REQ for kind 3 with its script (events, then EOSE unless told otherwise); kind 10002 with `outbox`'s (else nothing). */
   function relaysAnswer(script: Record<string, (Event | 'EOSE' | 'CLOSED' | 'NOTICE' | 'LOST')[]>, outbox: Record<string, (Event | 'EOSE' | 'CLOSED')[]> = {}) {

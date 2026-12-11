@@ -131,7 +131,7 @@
 </div>
 
 {#each router.dialogs as { dialog }, i (i)}
-  {#if dialog.kind === 'pair'}<PairDialog />
+  {#if dialog.kind === 'pair'}<PairDialog again={dialog.again} />
   {:else if dialog.kind === 'account'}<AccountMenu />
   {:else if dialog.kind === 'confirm'}<ConfirmDialog {dialog} />
   <!-- Posting and zaps: only in a build where they are unlocked (a locked build has none of their code: npm run check scans it). -->

@@ -1,0 +1,203 @@
+/**
+ * The account menu, as this version ships it (FOLLOWING on, chat posting and zaps off): every
+ * paired account with its picture and name, the active one tagged; choosing one switches at
+ * once; Add account (up to four); Sign out of one (asked first); "Phone not answering" with
+ * Pair again. A dialog acting for an account closes when the account changes. Pairing is faked
+ * (the real one is tested in pairing.test.ts): nothing is posted.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeLocks } from './fake-locks.ts';
+import { FakeReader, followsEvent, NOW, person, profileEvent } from './fixtures.ts';
+
+const alice = person(), bob = person(), carol = person(), dan = person(), erin = person();
+/** What the next QR code scan gives: the person who scans it. */
+let scannedBy = erin.pk;
+
+vi.mock('../shared/features.ts', () => ({ CHAT_POSTING: false, ZAPS: false, FOLLOWING: true }));
+vi.mock('../src/lib/nostr/account.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/nostr/account.ts')>();
+  return {
+    ...real,
+    startPairing: () => ({
+      uri: 'nostrconnect://test',
+      paired: Promise.resolve({ pubkey: scannedBy, session: { clientSecret: '9'.repeat(64), bunker: { pubkey: 'f'.repeat(64), relays: ['wss://relay.example.org'] } } }),
+      cancel: () => undefined,
+    }),
+  };
+});
+
+import { ACCOUNTS_FULL, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, loadAccounts, saveAccounts, type PairedAccount } from '../src/lib/nostr/account.ts';
+import { signedEvent } from '../src/lib/nostr/reader.ts';
+import App from '../src/ui/App.svelte';
+import { fakeFactory } from './fake-hls.ts';
+
+const session = (n: string) => ({ clientSecret: n.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } });
+const entry = (pk: string, n: string, more: Partial<PairedAccount> = {}): PairedAccount => ({ pubkey: pk, pairedAt: Number(n), session: session(n), approvedAt: null, usedAt: Number(n), silent: false, ...more });
+
+let app: LiveApp;
+let store: Map<string, string>;
+let component: Record<string, unknown> | null = null;
+const storage = () => ({ getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
+
+/** The TV, with these accounts paired (the first active). */
+async function start(accounts: PairedAccount[]) {
+  store = new Map();
+  saveAccounts(storage(), accounts);
+  store.set(ACCOUNT_KEY, JSON.stringify({ pubkey: accounts[0]!.pubkey, pairedAt: accounts[0]!.pairedAt, session: accounts[0]!.session, approvedAt: null }));
+  app = resetApp({
+    reader: new FakeReader([
+      profileEvent(alice, { name: 'Alice' }), profileEvent(bob, { name: 'Bob' }), profileEvent(carol, { name: 'Carol' }), profileEvent(dan, { name: 'Dan' }), profileEvent(erin, { name: 'Erin' }),
+      followsEvent(alice, []), followsEvent(bob, []),
+    ]),
+    storage: storage(), now: () => NOW, config: async () => ({ relays: ['wss://relay.example.org'], version: 't' }), hls: fakeFactory, verify: signedEvent,
+    phone: async () => { throw new Error('nothing is signed here'); },
+    publish: async () => { throw new Error('nothing is sent here'); },
+    locks: new FakeLocks() as unknown as LockManager, channel: null,
+  });
+  component = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(app.follows).not.toBeNull());
+}
+
+beforeEach(() => {
+  // jsdom lays nothing out: everything is on screen, so the focus rules can place focus.
+  const rect = { left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, x: 10, y: 10 } as DOMRect;
+  Element.prototype.getBoundingClientRect = () => rect;
+  Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+  Element.prototype.scrollTo = () => undefined;
+  HTMLMediaElement.prototype.pause = () => undefined;
+  HTMLMediaElement.prototype.load = () => undefined;
+});
+
+afterEach(() => {
+  if (component) unmount(component);
+  component = null;
+  app?.stop();
+  document.body.innerHTML = '';
+  scannedBy = erin.pk;
+});
+
+const $ = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`);
+const click = (el: Element | null) => { expect(el, 'button').toBeTruthy(); (el as HTMLElement).click(); flushSync(); };
+const buttonNamed = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === text) ?? null;
+const dialogText = () => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.textContent ?? '';
+const toasts = () => app.toasts.map((t) => t.text);
+async function openMenu() {
+  click($('account'));
+  await vi.waitFor(() => expect($('account-0')).toBeTruthy());
+}
+
+describe('the account menu', () => {
+  it('lists every paired account by name, the active one tagged; choosing another switches at once and says so', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    expect($('account-0')!.textContent).toContain('Alice');
+    expect($('account-0')!.textContent).toContain('Signed in');
+    expect($('account-1')!.textContent).not.toContain('Signed in');
+    await vi.waitFor(() => expect(document.activeElement).toBe($('account-0'))); // the active one has focus
+    click($('account-1'));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(bob.pk));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => expect(toasts()).toContain('Signed in as Bob'));
+    await vi.waitFor(() => expect($('account')!.textContent).toContain('Bob'));
+  });
+
+  it('a dialog acting for the account closes when it changes: switched here, or in another window', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    app.router.openDialog({ kind: 'confirm', title: 'For Alice', body: '', confirmLabel: 'Go', onConfirm: () => undefined, pairing: app.pairing });
+    flushSync();
+    expect(dialogText()).toContain('For Alice');
+    expect(await app.switchTo(bob.pk)).toBe('switched');
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(toasts()).toContain('Signed-in account changed');
+    // Another window switches back to Alice: Bob's question closes here.
+    app.router.openDialog({ kind: 'confirm', title: 'For Bob', body: '', confirmLabel: 'Go', onConfirm: () => undefined, pairing: app.pairing });
+    flushSync();
+    const list = loadAccounts(storage());
+    store.set(ACCOUNT_KEY, JSON.stringify({ ...list[0], usedAt: undefined, silent: undefined }));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(app.account?.pubkey).toBe(alice.pk);
+  });
+
+  it('Sign out of another account: asked first, by name; only it goes, and who is signed in stays', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    await openMenu();
+    await vi.waitFor(() => expect($('account-1')!.textContent).toContain('Bob'));
+    click($('account-sign-out-1'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Sign out of Bob?'));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(toasts()).toContain('Signed out of Bob'));
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk]);
+  });
+
+  it('Sign out of the active account: the one used before it is signed in', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2'), entry(carol.pk, '3')]);
+    await openMenu();
+    click($('account-sign-out'));
+    await vi.waitFor(() => expect(dialogText()).toContain('switches to the one you used before it'));
+    click(buttonNamed('Sign out'));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(carol.pk));
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([bob.pk, carol.pk]);
+  });
+
+  it('Add account pairs another and makes it active; with four paired it says so instead (no one is dropped)', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2'), entry(carol.pk, '3')]);
+    await openMenu();
+    click($('account-add'));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(erin.pk));
+    expect(toasts()).toContain('Signed in as Erin');
+    expect(loadAccounts(storage()).map((a) => a.pubkey)).toEqual([alice.pk, bob.pk, carol.pk, erin.pk]);
+    await openMenu();
+    expect($('account-add')).toBeNull();
+    expect($('accounts-full')!.textContent).toBe(ACCOUNTS_FULL);
+    expect(ACCOUNTS_FULL).toBe('This TV keeps 4 accounts at most. Sign out of one to add another.');
+  });
+
+  it('Phone not answering: tagged in the menu, with Pair again; the same person pairing again clears it', async () => {
+    await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2')]);
+    await openMenu();
+    expect($('account-0')!.textContent).toContain('Phone not answering');
+    expect($('account-pair-again-1')).toBeNull();
+    scannedBy = alice.pk;
+    click($('account-pair-again-0'));
+    await vi.waitFor(() => expect(toasts()).toContain('Paired again'));
+    expect(loadAccounts(storage())[0]).toMatchObject({ pubkey: alice.pk, silent: false, session: { clientSecret: '9'.repeat(64) } });
+    expect(store.has(ACCOUNTS_KEY)).toBe(true);
+  });
+
+  it('Pair again scanned by someone else with four paired: they aren’t added, and it says why', async () => {
+    await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2'), entry(carol.pk, '3'), entry(dan.pk, '4')]);
+    await openMenu();
+    click($('account-pair-again-0'));
+    await vi.waitFor(() => expect($('pair-failed')?.textContent).toBe(ACCOUNTS_FULL));
+    expect(toasts()).toContain(ACCOUNTS_FULL);
+    expect(app.account?.pubkey).toBe(alice.pk);
+    expect(loadAccounts(storage())).toHaveLength(4);
+  });
+
+  it('signed out, with accounts still paired: the account button opens the menu to choose one', async () => {
+    await start([entry(alice.pk, '1'), entry(bob.pk, '2')]);
+    store.delete(ACCOUNT_KEY);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(app.account).toBeNull());
+    flushSync();
+    expect($('account')!.textContent!.trim()).toBe('Sign in');
+    await openMenu();
+    click($('account-1'));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(bob.pk));
+  });
+
+  it('Pair again scanned by someone else: they are added (and the silent account keeps its mark)', async () => {
+    await start([entry(alice.pk, '1', { silent: true }), entry(bob.pk, '2')]);
+    await openMenu();
+    click($('account-pair-again-0'));
+    await vi.waitFor(() => expect(app.account?.pubkey).toBe(erin.pk));
+    expect(loadAccounts(storage()).map((a) => [a.pubkey, a.silent])).toEqual([[alice.pk, true], [bob.pk, false], [erin.pk, false]]);
+  });
+});

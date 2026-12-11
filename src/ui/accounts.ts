@@ -1,0 +1,43 @@
+/**
+ * The account menu's actions (as in Sofa Podcasts and Sofa Market): switch to a paired account,
+ * add one, pair one again, and sign out of one (asked first).
+ */
+import { app, sayHowSignOutWent, SWITCH_FAILED } from '../lib/app.svelte.ts';
+import { displayName } from '../lib/live/profiles.ts';
+import { pairingId, type Account } from '../lib/nostr/account.ts';
+
+export const nameOf = (pubkey: string): string => displayName(pubkey, app.profiles.get(pubkey));
+
+/** Switch to a paired account at once (no phone needed). The menu closes first. */
+export async function switchTo(pubkey: string): Promise<void> {
+  if (app.account?.pubkey === pubkey) { app.router.closeDialog(); return; }
+  app.router.closeDialog();
+  const result = await app.switchTo(pubkey);
+  if (result === 'switched') app.toast(`Signed in as ${nameOf(pubkey)}`, 'ok');
+  else if (result === 'gone') app.toast('That account isn’t on this TV any more', 'error');
+  else app.toast(SWITCH_FAILED, 'error');
+}
+
+/** Pairing, from the menu: Add account, or Pair again for one whose phone stopped answering. */
+export function pair(again?: string): void {
+  app.router.closeDialog(() => app.router.openDialog(again ? { kind: 'pair', again } : { kind: 'pair' }));
+}
+
+/**
+ * Sign out of `account`, asked first. For the active one the question is bound to its pairing
+ * (it closes if the account changes meanwhile); another is only taken off this TV's list.
+ */
+export function askSignOut(account: Account): void {
+  const pairing = pairingId(account);
+  const active = app.stillSignedIn(pairing);
+  const name = nameOf(account.pubkey);
+  const others = app.accounts.some((a) => a.pubkey !== account.pubkey);
+  const body = !active ? `Sofa Live forgets ${name} on this TV. You can add them again at any time.`
+    : others ? 'Sofa Live forgets this account on this TV and switches to the one you used before it. You can add it again at any time.'
+    : 'Sofa Live forgets who you are on this TV and stops showing “From people you follow”. You can sign in again at any time.';
+  app.router.closeDialog(() => app.router.openDialog({
+    kind: 'confirm', title: `Sign out of ${name}?`, confirmLabel: 'Sign out', danger: true, body,
+    onConfirm: () => sayHowSignOutWent(app.forgetAccount(pairing), name),
+    ...(active ? { pairing } : {}),
+  }));
+}

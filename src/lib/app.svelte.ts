@@ -18,7 +18,7 @@ import { followFilter, followsOf } from './live/follows.ts';
 import { newestProfiles, profileFilters, type Profile } from './live/profiles.ts';
 import { buildRows, describeLiveEvent, FRESH_S, LIVE_KIND, liveAt, LONG_RUNNING_FRESH_S, streamsOf, updateLatest, type Described, type LiveStream, type Row } from './live/streams.ts';
 import { Router } from './nav/router.svelte.ts';
-import { ACCOUNT_KEY, loadAccount, pairingId, publishToRelays, samePairing, saveAccount, signedAsAsked, signOnPhone, type Account, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
+import { ACCOUNT_KEY, ACCOUNTS_KEY, loadAccount, loadAccounts, MAX_ACCOUNTS, pairingId, PhoneSilent, publishToRelays, samePairing, saveAccount, saveAccounts, signedAsAsked, signOnPhone, type Account, type PairedAccount, type Paired, type PhoneSigner, type Publisher, type PublishResult } from './nostr/account.ts';
 import { chatTemplate } from './live/chat.ts';
 import { loadSettings, saveSettings, SETTINGS_KEY, type Settings } from './settings.ts';
 import { signedEvent, SocketReader, type RelayReader } from './nostr/reader.ts';
@@ -93,18 +93,30 @@ export function sayHowApprovalWent(result: ApproveResult): boolean {
 /** A setting (or "Allow posting") this TV couldn't write to its storage. */
 export const SAVE_FAILED = 'Couldn’t save this setting. Try again.';
 export const SIGN_IN_FAILED = 'Couldn’t sign in: this TV couldn’t save your sign-in. Try again.';
+/** Adding a fifth account: nobody is dropped to make room. */
+export const ACCOUNTS_FULL = 'This TV keeps 4 accounts at most. Sign out of one to add another.';
+/** Switching accounts, when this TV's storage wouldn't keep it. */
+export const SWITCH_FAILED = 'Couldn’t switch: this TV couldn’t save it. Try again.';
 
 /** Signing out, when this TV's storage wouldn't forget the sign-in. */
 export const SIGN_OUT_FAILED = 'Couldn’t sign out: this TV couldn’t forget your sign-in. Try again.';
 
 /** The toast for a sign-out, however it went. */
-export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>): Promise<void> {
+export async function sayHowSignOutWent(going: SignOutResult | Promise<SignOutResult>, name?: string): Promise<void> {
   let result: SignOutResult;
   try { result = await going; } catch { result = 'not-forgotten'; }
-  if (result === 'signed-out') app.toast('Signed out');
+  if (result === 'signed-out') app.toast(name ? `Signed out of ${name}` : 'Signed out');
   else if (result === 'changed') app.toast('Signed-in account changed', 'error');
   else app.toast(SIGN_OUT_FAILED, 'error');
 }
+
+/** What #changeAccounts writes: the accounts to keep, and the one made active (null: none). */
+interface AccountsChange { list: PairedAccount[]; active: Account | null }
+const isChange = (v: unknown): v is AccountsChange => typeof v === 'object' && v !== null && 'list' in v;
+/** Someone else was made active while a change of accounts waited its turn. */
+const AGAIN = Symbol('again');
+/** The account alone, as ACCOUNT_KEY holds it (no list fields). */
+const accountOf = ({ pubkey, pairedAt, session, approvedAt }: Account): Account => ({ pubkey, pairedAt, session, approvedAt });
 
 export class LiveApp {
   router = new Router();
@@ -126,6 +138,8 @@ export class LiveApp {
   /** Streams found to carry sound only: key → the playlist address it was found on. */
   audioOnly = new SvelteMap<string, string>();
   account = $state<Account | null>(null);
+  /** Every account paired on this TV, the active one among them (the account menu), as stored. */
+  accounts = $state.raw<PairedAccount[]>([]);
   /**
    * The key each host's Lightning address signs zap receipts with: learned only when Zap is
    * pressed (nothing is asked of a host's address before), then used for zaps in their chat.
@@ -221,6 +235,7 @@ export class LiveApp {
 
   async start(): Promise<void> {
     this.account = loadAccount(this.storage);
+    this.#showAccounts();
     if (!(await this.loadConfig())) return;
     await this.refresh();
     if (this.account) void this.loadAccountData();
@@ -415,35 +430,45 @@ export class LiveApp {
   }
 
   /**
-   * Signed in with this pairing, once it is saved. False if this TV's storage wouldn't take it
-   * (or `wanted` says no by then): then nobody new is shown as signed in (whoever is stored
-   * stays, as a restart would find). Whoever is signed in first: any follow change of theirs
-   * finishes or stops before this.
+   * Signed in with this pairing, once it is saved: added to the accounts (or, for someone already
+   * paired, in place of their old pairing: Pair again) and made the active one. False if this
+   * TV's storage wouldn't take it (or `wanted` says no by then): then nobody new is shown as
+   * signed in (whoever is stored stays, as a restart would find). 'full': MAX_ACCOUNTS are paired
+   * already, and this is someone new (nobody is dropped to make room). Whoever is signed in
+   * first: any follow change of theirs finishes or stops before this.
    */
-  async signIn({ pubkey, session }: Paired, wanted: () => boolean = () => true): Promise<boolean> {
+  async signIn({ pubkey, session }: Paired, wanted: () => boolean = () => true): Promise<boolean | 'full'> {
     this.#stopSigning();
     this.reconcileAccount();
-    // Whoever is signed in when it is its turn: any follow change of theirs (in any window)
-    // finishes or stops first. Someone else signed in while it waited: their lock is let go,
-    // and theirs is waited for in turn (never one lock held while asking for another).
-    const save = (expected: string | undefined): boolean | 'again' => {
+    const done = await this.#changeAccounts<false | 'full'>((_active, list) => {
       if (!wanted()) return false;
-      if (loadAccount(this.storage)?.pubkey !== expected) return 'again';
+      const i = list.findIndex((a) => a.pubkey === pubkey);
+      if (i < 0 && list.length >= MAX_ACCOUNTS) return 'full' as const;
       const account: Account = { pubkey, pairedAt: this.now(), session, approvedAt: null };
-      if (!saveAccount(this.storage, account)) return false;
-      this.#stopSigning();
-      this.account = account;
-      this.follows = null;
-      this.followsUnsent = new Set();
-      void this.loadAccountData();
-      return true;
-    };
-    for (let tries = 0; tries < 6; tries++) {
-      const expected = loadAccount(this.storage)?.pubkey;
-      const done = expected ? await this.#waitForFollow(expected, () => save(expected)) : save(expected);
-      if (done !== 'again') return done;
-    }
-    return false;
+      const entry: PairedAccount = { ...account, usedAt: this.#nextUse(list), silent: false };
+      return { list: i < 0 ? [...list, entry] : list.map((a, j) => (j === i ? entry : a)), active: account };
+    });
+    return done === 'done' ? true : done === 'not-saved' ? false : done;
+  }
+
+  /**
+   * Switch to another paired account, with no phone needed: as signing out of the active one and
+   * in as them, without forgetting anyone (the same lock, stops and checks as those). 'gone':
+   * not paired by now (signed out of in another window); 'not-saved': storage wouldn't take it,
+   * and nothing changed.
+   */
+  async switchTo(pubkey: string): Promise<'switched' | 'gone' | 'not-saved'> {
+    this.reconcileAccount();
+    if (this.account?.pubkey === pubkey) return 'switched'; // nothing to stop for the one already active
+    // Its follow change is told to stop at once (#waitForFollow); any other signing stops at the switch.
+    const done = await this.#changeAccounts<'gone' | 'switched'>((active, list) => {
+      const to = list.find((a) => a.pubkey === pubkey);
+      if (!to) return 'gone' as const;
+      if (active?.pubkey === pubkey) return 'switched' as const;
+      const entry: PairedAccount = { ...to, usedAt: this.#nextUse(list) };
+      return { list: list.map((a) => (a === to ? entry : a)), active: accountOf(entry) };
+    });
+    return done === 'done' ? 'switched' : done;
   }
 
   /** Ask every window to stop `pubkey`'s follow change, then run `work` once none is under way. */
@@ -454,29 +479,113 @@ export class LiveApp {
   }
 
   /**
-   * Sign out: the session, the approval and the key are forgotten, and anything waiting on the
-   * phone is stopped. `pairing`: the one the confirmation was shown for; if what is stored is
-   * another by now (signed in again elsewhere), nothing is done ('changed'). 'not-forgotten' if
-   * this TV's storage couldn't forget it: then nothing is said to be signed out (a restart would
-   * sign back in), and the account stays as it is. Signing out always wins: it is never undone
-   * by an older write.
+   * Change the accounts, in turn. Whoever is active when it is this change's turn has any follow
+   * change of theirs (in any window) stopped, and finished, first; someone else made active
+   * meanwhile: that lock is let go, and theirs is waited for in turn (never one lock held while
+   * waiting for another). `decide` then runs on what storage holds, and what it says is written
+   * with nothing awaited in between: the accounts to keep and the one to make active (null:
+   * none), or a result given back as it is. 'not-saved' if storage wouldn't take it: then
+   * nothing has changed (the list is put back if the active account couldn't be written).
+   */
+  async #changeAccounts<R>(decide: (active: Account | null, list: PairedAccount[]) => AccountsChange | R): Promise<R | 'done' | 'not-saved'> {
+    const work = (expected: string | undefined): R | 'done' | 'not-saved' | typeof AGAIN => {
+      const active = loadAccount(this.storage);
+      if (active?.pubkey !== expected) return AGAIN;
+      let list: PairedAccount[];
+      try { list = loadAccounts(this.storage); } catch { return 'not-saved'; }
+      const next = decide(active, list);
+      if (!isChange(next)) return next as R;
+      if (!saveAccounts(this.storage, next.list)) return 'not-saved';
+      if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); return 'not-saved'; }
+      this.#take(next.active);
+      this.accounts = next.list;
+      return 'done';
+    };
+    for (let tries = 0; tries < 6; tries++) {
+      const expected = loadAccount(this.storage)?.pubkey;
+      const done = expected ? await this.#waitForFollow(expected, () => work(expected)) : work(expected);
+      if (done !== AGAIN) return done;
+    }
+    return 'not-saved';
+  }
+
+  /** Larger than any account's, so the one made active now is the most recently used. */
+  #nextUse(list: PairedAccount[]): number {
+    return Math.max(this.now(), ...list.map((a) => a.usedAt + 1));
+  }
+
+  /** `next` is active now. Another pairing (or none): everything for the old one stops, and the new one's follows are read. */
+  #take(next: Account | null): void {
+    if (samePairing(this.account, next)) {
+      if (next && this.account && next.approvedAt !== this.account.approvedAt) this.account = next;
+      return;
+    }
+    this.#stopSigning();
+    this.account = next;
+    this.follows = null;
+    this.followsUnsent = new Set();
+    if (next) void this.loadAccountData();
+  }
+
+  /** The accounts as stored, for the menu (storage that can't be read: the active one only). */
+  #showAccounts(): void {
+    let list: PairedAccount[];
+    try { list = loadAccounts(this.storage); } catch { list = this.account ? [{ ...this.account, usedAt: 0, silent: false }] : []; }
+    if (JSON.stringify(list) !== JSON.stringify(this.accounts)) this.accounts = list;
+  }
+
+  /**
+   * Sign out of the active account: its session, its approval and its key are forgotten, and
+   * anything waiting on the phone is stopped. The most recently used of the other accounts is
+   * made active (none left: signed out). `pairing`: the one the confirmation was shown for; if
+   * what is stored is another by now (signed in again elsewhere, or switched), nothing is done
+   * ('changed'). 'not-forgotten' if this TV's storage couldn't forget it: then nothing is said to
+   * be signed out (a restart would sign back in), and the account stays as it is. Signing out
+   * always wins: it is never undone by an older write.
    */
   async signOut(pairing?: string | null): Promise<SignOutResult> {
     this.#stopSigning();
     this.reconcileAccount();
     if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
-    const forget = (): SignOutResult => {
-      this.reconcileAccount();
-      if (pairing !== undefined && !this.stillSignedIn(pairing)) return 'changed';
-      if (!saveAccount(this.storage, null)) return 'not-forgotten';
-      this.account = null;
-      this.follows = null;
-      this.followsUnsent = new Set();
-      return 'signed-out';
-    };
     // A follow change under way (in any window) finishes or stops before the account is forgotten.
-    const pubkey = this.account?.pubkey;
-    return pubkey ? this.#waitForFollow(pubkey, forget) : forget();
+    const done = await this.#changeAccounts<'changed'>((active, list) => {
+      if (pairing !== undefined && !(active && pairingId(active) === pairing)) return 'changed' as const;
+      if (!active) return { list, active: null };
+      const rest = list.filter((a) => a.pubkey !== active.pubkey);
+      const next = rest.reduce<PairedAccount | null>((m, a) => (!m || a.usedAt > m.usedAt ? a : m), null);
+      const entry = next && { ...next, usedAt: this.#nextUse(list) };
+      return { list: rest.map((a) => (a === next ? entry! : a)), active: entry && accountOf(entry) };
+    });
+    return done === 'done' ? 'signed-out' : done === 'not-saved' ? 'not-forgotten' : done;
+  }
+
+  /**
+   * Sign out of a paired account, by the pairing its confirmation was shown for: the active one
+   * as signOut does; another is only taken off the list (nothing of it is under way). 'changed'
+   * if it isn't paired by now, or has been paired again.
+   */
+  async forgetAccount(pairing: string): Promise<SignOutResult> {
+    this.reconcileAccount();
+    if (this.stillSignedIn(pairing)) return this.signOut(pairing);
+    let list: PairedAccount[];
+    try { list = loadAccounts(this.storage); } catch { return 'not-forgotten'; }
+    const gone = list.find((a) => pairingId(a) === pairing);
+    if (!gone) return 'changed'; // the active one's entry is always its active pairing, checked above
+    const rest = list.filter((a) => a !== gone);
+    if (!saveAccounts(this.storage, rest)) return 'not-forgotten';
+    this.accounts = rest;
+    return 'signed-out';
+  }
+
+  /** Mark a pairing "Phone not answering" (a signature timed out), or clear it (one was signed). */
+  #markSilent(account: Account, silent: boolean): void {
+    try {
+      const list = loadAccounts(this.storage);
+      const i = list.findIndex((a) => samePairing(a, account));
+      if (i < 0 || list[i]!.silent === silent) return;
+      const next = list.map((a, j) => (j === i ? { ...a, silent } : a));
+      if (saveAccounts(this.storage, next)) this.accounts = next;
+    } catch { /* storage can't be read: the message still says it */ }
   }
 
   /**
@@ -486,17 +595,8 @@ export class LiveApp {
    * only its approval is taken from storage.
    */
   reconcileAccount(): void {
-    const stored = loadAccount(this.storage);
-    const mine = this.account;
-    if (samePairing(stored, mine)) {
-      if (stored && mine && stored.approvedAt !== mine.approvedAt) this.account = stored;
-      return;
-    }
-    this.#stopSigning();
-    this.account = stored;
-    this.follows = null;
-    this.followsUnsent = new Set();
-    if (stored) void this.loadAccountData();
+    this.#take(loadAccount(this.storage));
+    this.#showAccounts();
   }
 
   /** The settings, as stored: another window may have changed them (Hide adult streams). */
@@ -510,7 +610,7 @@ export class LiveApp {
   /** Reconcile the account and settings on a change from another window, and on coming back (shown again, resumed). */
   watchAccount(win: Window = window): () => void {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === ACCOUNT_KEY || e.key === null) this.reconcileAccount();
+      if (e.key === ACCOUNT_KEY || e.key === ACCOUNTS_KEY || e.key === null) this.reconcileAccount();
       if (e.key === SETTINGS_KEY || e.key === null) this.reconcileSettings();
       // Another window changed K (sent, or saw a newer follow list): the follows row shows it.
       if (this.account && e.key === knownKey(FOLLOW_LIST_KIND, this.account.pubkey)) this.#showKnownFor(this.account.pubkey);
@@ -547,6 +647,7 @@ export class LiveApp {
     const next: Account = { ...stored, approvedAt: this.now() };
     if (!saveAccount(this.storage, next)) return 'not-saved';
     this.account = next;
+    this.#showAccounts(); // the list takes it from ACCOUNT_KEY while it is active, and keeps it on a switch
     return 'approved';
   }
 
@@ -578,7 +679,14 @@ export class LiveApp {
     if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
     this.#signing.add(mine);
     try {
-      const event = await this.#phone(account, template, { relays: this.relays, signal: mine.signal });
+      let event: VerifiedEvent;
+      try {
+        event = await this.#phone(account, template, { relays: this.relays, signal: mine.signal });
+      } catch (e) {
+        if (e instanceof PhoneSilent) this.#markSilent(account, true);
+        throw e;
+      }
+      this.#markSilent(account, false);
       this.reconcileAccount();
       if (!this.stillSignedIn(pairing) || (needsApproval && !this.approved) || mine.signal.aborted) throw new PairingChanged('Signed-in account changed');
       return event;
