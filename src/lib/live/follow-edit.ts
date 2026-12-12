@@ -88,12 +88,16 @@ export function sameTags(a: string[][], b: string[][]): boolean {
   return a.length === b.length && a.every((t, i) => t.length === b[i]!.length && t.every((x, j) => x === b[i]![j]));
 }
 
-/** The relays, once each (by their normal form), wss only. */
+/**
+ * The relays, once each, wss only, each in its normal form (nostr-tools' normalizeURL, as its
+ * pool sends to them): so a relay is read, counted and sent to at the very same address
+ * (`/tenant/` and `/tenant` are one relay).
+ */
 export function uniqueRelays(...lists: string[][]): string[] {
   const out = new Map<string, string>();
   for (const r of lists.flat()) {
     if (!relayAllowed(r)) continue;
-    try { const n = normalizeURL(r); if (!out.has(n)) out.set(n, r); } catch { /* not a URL */ }
+    try { const n = normalizeURL(r); if (!out.has(n)) out.set(n, n); } catch { /* not a URL */ }
   }
   return [...out.values()];
 }

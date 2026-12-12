@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, RELAYS_INCOMPLETE, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, RELAYS_INCOMPLETE, relayUnreachable, RETRY_WAIT_MS, CLOSED_RETRY_MS, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -233,7 +233,7 @@ export class LiveApp {
       },
       publish: (event, relays, options) => this.#publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
-      newestFromOthers: (pubkey, since, until) => this.#recent.reduce<number | null>((m, r) => (r.pubkey !== pubkey && r.at >= since && r.at <= until && (m === null || r.at > m) ? r.at : m), null),
+      recentFromOthers: (pubkey, since, until) => this.#recent.filter((r) => r.pubkey !== pubkey && r.at >= since && r.at <= until).map((r) => ({ ...r })),
     }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
     // Another window signing out (or in as someone else) asks this one to stop its follow change.
     this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);
@@ -390,13 +390,13 @@ export class LiveApp {
     return { waiting: this.#lookups.length, running: this.#running };
   }
 
-  /** Keep the two newest people seen (so at least one is someone other than whoever is signed in by then). */
+  /** Keep the eight newest people seen (Follow's clock check needs three, other than whoever is signed in by then). */
   #sawAt(pubkey: string, at: number): void {
     if (at > this.now() + 600) return;
     const mine = this.#recent.find((r) => r.pubkey === pubkey);
     if (mine) { if (at > mine.at) mine.at = at; } else this.#recent.push({ pubkey, at });
     this.#recent.sort((a, b) => b.at - a.at);
-    this.#recent.length = Math.min(this.#recent.length, 2);
+    this.#recent.length = Math.min(this.#recent.length, 8);
   }
 
   /** The signed-in person's profile and follow list. */

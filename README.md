@@ -161,19 +161,18 @@ The steps:
      and from any newer one a read finds (its relays asked in turn): where other apps send your
      follow list.
 
-   Your relay list is asked of all of them, then your follow list (kind 3). A relay has
-   answered only if it says it has sent everything (EOSE). Every list that arrives counts in
-   K, whatever happens next. Then:
-   - **A relay that was reached but didn't finish its answer** (no EOSE in time, it closed the
-     question, or it was cut off part way) refuses the change: it may hold a newer list, and a
-     list built without it, sent to it, would replace that list. "Couldn't check all your
-     relays, so nothing was changed. Try again". A relay you write to says why instead, naming
-     it ("Your relay … didn't answer", or, for one that wants a log-in first, which this TV
-     can't do, says so).
-   - **A relay that couldn't be reached at all** (no connection) is unavailable: it isn't sent
-     the list. Every relay you write to must be reached; of the configured and signer's relays,
-     one may be unavailable when there are three or more ("Couldn't load your follow list"
-     otherwise).
+   Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
+   `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,
+   counted and sent to. Your relay list is asked of all of them, then your follow list (kind
+   3). A relay has answered only if it says it has sent everything (EOSE). Every list that
+   arrives counts in K, whatever happens next. **Every relay asked must answer both questions
+   in full**; none is let off, as any of them may hold your newest list:
+   - **Not reached** (no connection in time): asked once more, waiting longer (12 seconds).
+     **Closed the question** (rate-limited, say): asked once more after a short pause. Still
+     not: "Couldn't reach <relay>, so nothing was changed. Try again later".
+   - **Reached but didn't finish** (no EOSE in time, or cut off part way): "Couldn't check all
+     your relays, so nothing was changed. Try again" (for a relay you write to: "Your relay …
+     didn't answer"). One that wants a log-in first, which this TV can't do, is named as such.
    - Relays need not agree or hold a list: empty ones don't outvote the one that has it.
      Anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either list)
      refuses it as "couldn't be read in full".
@@ -204,20 +203,24 @@ The steps:
    showed. Follow adds one `p` tag at the end; Unfollow takes out that person's `p` tag (if your
    list names them more than once, every one: the one approved exception). Keys are compared
    without regard to upper or lower case. Every other tag stays exactly as it was, in order, and
-   so does the content. **The clock:** this TV's clock is trusted (it is set automatically, by
-   NTP), within 10 minutes of the relays'. Before your phone is asked, something from someone
-   other than whoever is signed in, with a good signature, dated no more than 10 minutes before
-   this TV's clock and no more than 10 minutes after it, must have been seen: a live stream or
-   a chat message this session (if within the last minute), or else a few notes (kind 1) the
-   configured relays are asked for. None: "Couldn't check this TV's clock against the relays".
-   The new list is dated now, but this TV's clock never dates it more than 1 minute past the
-   newest such note (a TV running up to 10 minutes fast still dates it no more than a minute
-   ahead). If K is dated later (another device's clock ahead), it is dated one second after K.
-   If that would put it more than 10 minutes past this TV's clock, it is refused ("Your follow
-   list is dated ahead of this TV's clock"): a list dated far in the future could not be
-   replaced by any other app until then. How old K is doesn't matter. A change of this TV's own, unconfirmed and dated more than 10
-   minutes ahead (made while the clock was fast), is never sent again: K goes back, as if every
-   relay had refused it.
+   so does the content. **The clock: dated by the relays, not by this TV.** Before your phone is
+   asked, the relays' time is taken: things with a good signature from at least three people
+   other than whoever is signed in, each dated no more than 10 minutes before this TV's clock
+   and no more than 10 minutes after it (each person's newest), and the middle of their dates
+   (the median; with an even number, the earlier middle one). So one person's clock, or one
+   note dated ahead, can't decide it. Things seen this session (live streams, chat) are enough
+   if that median is under a minute old; otherwise the configured relays are asked for notes
+   (kind 1) too. Fewer than three people: "Couldn't check this TV's clock against the relays"
+   (so a TV more than 10 minutes out is refused). The new list is dated now, but never later
+   than the relays' time (a TV a few minutes fast dates it at the relays' time), and always
+   one second after K if K is dated later (another device's clock ahead). If that is more than
+   10 minutes past the relays' time, it is refused ("Your follow list is dated ahead of this
+   TV's clock"): a list dated far in the future could not be replaced by any other app until
+   then. How old K is doesn't matter. The relays' time is taken again just before sending (this
+   TV's clock may have been changed while the phone was signing), and nothing dated more than
+   10 minutes past it is sent. A change of this TV's own, unconfirmed and dated more than 10
+   minutes past the relays' time (made while the clock was fast), is never sent again: K goes
+   back, as if every relay had refused it.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries
    65,535; the rest is room for what a signer adds): about 770 people, about 580 if every entry
    carries a relay hint, fewer with petnames. Whether that fits in practice also depends on your
@@ -225,10 +228,11 @@ The steps:
    it is not sent. It needs no "Allow posting": the question in step 4, and your phone's own
    prompt, are the consent, each time.
 8. **Reads again, keeps it, then sends:** it reads once more (a newer list, a newer relay list,
-   or a relay gone, and nothing is sent; a relay reached that doesn't finish refuses, as in step
-   1), makes the signed list K (see above), and sends it to the configured relays and the relays
-   you write to, **only those whose answer to that last read finished** (one unavailable then
-   isn't sent it), each send checking first that the same
+   or a relay gone, and nothing is sent; every relay must answer in full again, as in step 1),
+   checks the relays' time again (step 6), makes the signed list K (see above), and sends it to
+   the configured relays and the relays you write to, **only those that answered both questions
+   (relay list and follow list) in full in that last read**, at the very address read, each send
+   checking first that the same
    account is still signed in, and G. Then:
    - **A relay said OK** (or "duplicate:", it has it already)**:** done (confirmed); the button
      and the From people you follow row show it, as do other windows. A change a relay has sent
@@ -274,22 +278,27 @@ after sign-out (it is your public list; signing in again starts from it). A chan
 for one account is never sent once another is active: each send checks the stored active
 account, and a switch stops the change first.
 
-Three limits, accepted as they are:
+Four limits, accepted as they are:
 
-- **Your own relays count too.** Every relay you write to must answer. If one of them is down,
-  or wants a log-in to read, Follow names it and changes nothing until it answers (or you take
-  it out of your relay list in another app). That is the safe way round, but it means Follow
-  can refuse more often than you'd expect.
+- **Every relay counts.** Every relay asked (the configured ones, your signer's, and every one
+  you write to) must answer both questions in full. If one is down, slow, rate-limiting or
+  wants a log-in to read, Follow names it and changes nothing until it answers (or, for one of
+  yours, you take it out of your relay list in another app). That is the safe way round: no
+  relay that might hold your newest list is skipped. But it means Follow can refuse more often
+  than you'd expect, and one dead configured relay stops it until it is back (or taken out of
+  this TV's config).
+- **The clock needs other people.** Follow needs things from three people, dated within 10
+  minutes of this TV's clock, from the relays or seen this session. On quiet relays, or with
+  this TV's clock more than 10 minutes out, it refuses ("Couldn't check this TV's clock").
 - **Two windows in the same instant.** If a second window of the app checks a newer list (made
   in another app) in the very moment before this window sends its change, and has not yet
   written it to K, this window can't see it, and sends: the same as two apps changing your list
   in the same few seconds, which no Nostr app can prevent. The other window then sees K move
   under it and says so.
-- **One gap remains.** One of the configured and signer's relays is allowed to miss the read
-  (when there are three or more). If that relay is the only one holding your newest list (or
-  relay list), and this TV has never seen it (you changed it in another app, and its newest
-  copy reached only that relay, not one you write to), the change is made to the older list,
-  and the newer one's change is lost.
+- **Not every relay you have.** Follow reads only the relays above (this TV's, your signer's,
+  and the ones your relay list says you write to). A newer list that reached only some other
+  relay, never one of those, is not seen: the change is made to the newest list those hold.
+  (Earlier, one of the configured and signer's relays was allowed to miss the read; none is now.)
 
 Chat posting and zaps (in a build that has them) need you signed in, and **Allow posting** said
 once on the TV (Settings, or the first time): posts on Nostr are public and permanent. Follow

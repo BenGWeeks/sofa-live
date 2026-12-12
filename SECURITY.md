@@ -99,13 +99,13 @@ the app's connection in your signer app), then tell us.
   list unchanged; else nothing more is sent. Storage that can't be read refuses the change. K, and the
   newest relay list seen for you, stay in this TV's storage after sign-out: they are public data (no key
   or secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
-  public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. The
-  TV's own clock is trusted only within 10 minutes of the relays' (something from someone else, dated
-  no more than 10 minutes either side of it, must have been seen, else the relays are asked for
-  one). This TV's clock never dates a new list more than a minute past the newest such note; a list
-  dated later (another device's clock ahead) is followed one second after it, up to 10 minutes past
-  this TV's clock. A relay that was reached but didn't finish its answer refuses the change (it may
-  hold a newer list); one that couldn't be reached isn't sent the list.
+  public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. A new
+  follow list is dated by the relays' time, not this TV's clock: the median date of things from at least three
+  other people, each within 10 minutes of this TV's clock (else refused). It is never dated past that,
+  except one second after a list dated later; anything more than 10 minutes past it is refused, checked
+  again just before sending. Every relay read (configured, the signer's, and every write relay) must
+  answer both reads in full, at the one normal address it is then sent to; one not reached, or that
+  closed the question, is asked once more, then the change is refused, naming it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is

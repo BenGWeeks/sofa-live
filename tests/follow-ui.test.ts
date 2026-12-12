@@ -18,6 +18,8 @@ import { FakeLocks } from './fake-locks.ts';
 import { FakeReader, followsEvent, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 
 const host = person(), friend = person(), me = person(), service = person(), other = person();
+/** Three people the relays carry notes from: Follow's clock check. */
+const clockFolk = [person(), person(), person()];
 const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
 
 let app: LiveApp;
@@ -41,6 +43,7 @@ async function start({ signedIn = true, list = true } = {}) {
     liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
     profileEvent(host, { name: 'Goat Farmer' }),
     ...(list ? [followsEvent(me, [friend.pk])] : []),
+    ...clockFolk.map((p) => finalizeEvent({ kind: 1, created_at: NOW, tags: [], content: 'hello' }, p.sk)), // the relays' time (the clock check)
   ]);
   app = resetApp({
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
