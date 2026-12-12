@@ -182,7 +182,7 @@ The steps:
    or wants a log-in, and that relay isn't configured, your signer's, or named by the newest
    relay list seen, the refusal says so ("Couldn't reach <relay>" or "<relay> wants a log-in":
    "Nothing was changed. It isn't in your current relay list, so you can try again later or
-   skip it when it's down.") with **Close** and **Skip when down…**. A relay that connects but
+   skip it when it can't be reached or read.") with **Close** and **Skip when down…**. A relay that connects but
    doesn't answer isn't offered: skipping wouldn't help, so the refusal is a plain message. That
    asks first: "Skip <relay> when it can't be reached or read? It's not in your current relay
    list. If your newest follow list is only there, people on it could be dropped the next time
@@ -199,8 +199,9 @@ The steps:
    it", or "...: it wants a log-in and you chose to skip it"). If it connects, it must answer
    both questions in full, as any relay must. A relay that is configured, your signer's or in
    your current relay list is never offered: fix it there. If a read finds a relay skipped when
-   down configured, your signer's or named by the newest relay list again, it is no longer
-   skipped, for good. **Settings** lists, when there are any, the older relays checked for your
+   down configured or your signer's, or a relay list naming it arrives that is the newest seen,
+   it is no longer skipped, for good: at once (when the list arrives, at the start of each read
+   and after each round), so a read that is refused or stopped afterwards can't keep it. **Settings** lists, when there are any, the older relays checked for your
    follow list (Skip when down…) and the relays skipped when down (**Always wait for it**, also
    under the follow lock, only when no change is under way: "Follow will wait for <relay> every
    time"). A read after the question that skips a relay the question didn't name isn't sent

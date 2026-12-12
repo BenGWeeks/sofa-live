@@ -32,7 +32,7 @@
     const pairing = app.pairing;
     app.router.openDialog({
       kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true, pairing,
-      onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(`${shortRelay(relay)} will be skipped when it’s down`); }); },
+      onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(`${shortRelay(relay)} will be skipped when it can’t be reached or read`); }); },
     });
   }
 
@@ -104,7 +104,7 @@
       <div class="item">
         <div>
           <h3>Relays skipped when down</h3>
-          <p class="muted small">Still checked when they can be reached. Choose Always wait for it to have Follow wait for one every time.</p>
+          <p class="muted small">Still checked when they can be reached. To make Follow wait for one every time, choose Always wait for it.</p>
           {#each followRelays.skipped as relay (relay)}
             <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`always-wait:${relay}`} onclick={() => alwaysWait(relay)}>{ALWAYS_WAIT_LABEL}</button></div>
           {/each}

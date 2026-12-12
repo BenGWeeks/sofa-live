@@ -141,7 +141,7 @@ describe('the Follow button', () => {
     await openPlayer(`${host.pk}:a`);
     click($('follow'));
     await vi.waitFor(() => expect(dialogText()).toContain('Couldn’t reach x.example.org'));
-    expect(dialogText()).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it’s down.');
+    expect(dialogText()).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it can’t be reached or read.');
     expect(buttonNamed('Close')).toBeTruthy();
     expect(buttonNamed('Cancel')).toBeNull();
     click(buttonNamed('Skip when down…'));
@@ -151,7 +151,7 @@ describe('the Follow button', () => {
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel'); // Cancel focused
     expect(store.get(toleratedKey(me.pk))).toBeUndefined(); // nothing yet
     click(buttonNamed('Skip when down'));
-    await vi.waitFor(() => expect(toasts()).toContain('x.example.org will be skipped when it’s down. Press Follow again.'));
+    await vi.waitFor(() => expect(toasts()).toContain('x.example.org will be skipped when it can’t be reached or read. Press Follow again.'));
     expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([X]);
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X); // still checked
     expect(signed).toHaveLength(0);

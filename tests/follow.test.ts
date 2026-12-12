@@ -987,6 +987,70 @@ describe('Follow and Unfollow', () => {
     await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(X)); // strict again
   });
 
+  it('relisted at first sight: a read refused after a newest relay list names X (X down) leaves it not skipped; so does one stopped as that list arrives, or before its first round ends (X configured), or one where X is configured as its first round is read', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const setUp = async (t: ReturnType<typeof tv>) => {
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+    };
+    const tolerated = (t: ReturnType<typeof tv>) => JSON.parse(t.store.get(toleratedKey(me.pk))!);
+    // Refused at the check (X named, down): not skipped any more; a later list without it doesn't bring that back.
+    const t = tv();
+    await setUp(t);
+    t.relays.allOutbox([relayList([['r', W], ['r', X]], NOW - 100)]);
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    expect(tolerated(t)).toEqual([]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    // Stopped while X (connected) hasn't answered, after that list arrived from another relay.
+    const u = tv();
+    await setUp(u);
+    u.relays.allOutbox([relayList([['r', W], ['r', X]], NOW - 100)]);
+    u.relays.outbox.set(X, 'hang');
+    const stop = new AbortController();
+    const pending = u.app.prepareFollow(C.pk, 'follow', u.app.pairing, stop.signal);
+    await vi.waitFor(() => expect(tolerated(u)).toEqual([]));
+    stop.abort();
+    await expect(pending).rejects.toBeInstanceOf(FollowCancelled);
+    // X configured: not skipped from the start of a read, even one stopped before its first round ends.
+    const v = tv({ relays: [...R, X] });
+    await setUp(v);
+    v.relays.all('hang'); v.relays.allOutbox('hang', [...ALL, X]);
+    const back = new AbortController();
+    const going = v.app.prepareFollow(C.pk, 'follow', v.app.pairing, back.signal);
+    await vi.waitFor(() => expect(v.relays.outboxAsked.length).toBeGreaterThan(0));
+    expect(tolerated(v)).toEqual([]);
+    back.abort();
+    await expect(going).rejects.toBeInstanceOf(FollowCancelled);
+    // X configured while the first round is read: not skipped once that round ends.
+    const w = tv();
+    await setUp(w);
+    w.relays.outbox.set(X, 'down'); w.relays.by.set(X, 'down');
+    w.onRead = (key) => { if (key === consultedKey(me.pk)) w.app.config = { ...w.app.config!, relays: [...R, X] }; }; // as the first round is planned
+    await expect(w.app.prepareFollow(C.pk, 'follow', w.app.pairing)).rejects.toThrow(relayUnreachable(X));
+    expect(tolerated(w)).toEqual([]);
+  });
+
+  it('an older relay list naming a relay skipped when down (the newest doesn’t): still skipped', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(R[0]!, [relayList([['r', W], ['r', X]], NOW - 900)]); // an older one, still on a relay
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X)); // the newest list now kept
+    expect(await t.app.skipRelayWhenDown(t.app.pairing, X)).toBe(true);
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(plan.skipped).toEqual([{ relay: `${X}/`, why: 'unreachable' }]);
+    expect(await t.app.commitFollow(plan)).toBe('followed');
+    expect(JSON.parse(t.store.get(toleratedKey(me.pk))!)).toEqual([`${X}/`]);
+  });
+
   it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
     const X = 'wss://x.example.org';
     const t = tv();

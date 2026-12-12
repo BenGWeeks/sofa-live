@@ -107,13 +107,13 @@ export const shortRelay = (relay: string): string => plainLine(relay.replace(/^w
 /** The refusal that offers to skip it when it's down: its title. */
 export const skipOfferTitle = (e: RelayRefused): string => e.why === 'unreachable' ? `Couldn’t reach ${shortRelay(e.relay)}`
   : e.why === 'auth' ? `${shortRelay(e.relay)} wants a log-in` : `${shortRelay(e.relay)} didn’t answer`;
-export const SKIP_OFFER_BODY = 'Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it’s down.';
+export const SKIP_OFFER_BODY = 'Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it can’t be reached or read.';
 export const SKIP_LABEL = 'Skip when down…';
 export const SKIP_CONFIRM_LABEL = 'Skip when down';
 export const ALWAYS_WAIT_LABEL = 'Always wait for it';
 export const skipConfirmTitle = (relay: string): string => `Skip ${shortRelay(relay)} when it can’t be reached or read?`;
 export const SKIP_CONFIRM_BODY = 'It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s unavailable.';
-export const skipping = (relay: string): string => `${shortRelay(relay)} will be skipped when it’s down. Press Follow again.`;
+export const skipping = (relay: string): string => `${shortRelay(relay)} will be skipped when it can’t be reached or read. Press Follow again.`;
 export const alwaysWaiting = (relay: string): string => `Follow will wait for ${shortRelay(relay)} every time`;
 /** A relay skipped in a read: never connected, or wants a log-in. */
 export interface Skipped { relay: string; why: 'unreachable' | 'auth' }
@@ -257,6 +257,11 @@ export class FollowEditor {
     if (list.some((x) => x.id === e.id)) return;
     this.#unwritten.set(key, [...list, e]);
     this.#flush(kind, pubkey);
+    // The newest relay list naming a relay skipped when down: no longer skipped, at once (a refused
+    // or stopped read can't keep it). If storage won't, the read's own check after each round refuses.
+    if (kind === RELAY_LIST_KIND) {
+      try { if (this.known(kind, pubkey)?.list.id === e.id) this.#relisted(pubkey, new Set(namedRelays(e))); } catch { /* see above */ }
+    }
   }
 
   /** Write what is seen and unwritten into K (all of it, under the lock); what fails stays, to be tried again. */
@@ -433,13 +438,16 @@ export class FollowEditor {
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
     this.#migrateStopped(pk);
+    // Configured, the signer's, or named by the newest relay list kept: no longer skipped when down
+    // (now, and after each round, before anything can refuse).
+    const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(rk?.list ?? null)));
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
     let writes: string[] = [];
     const named = new Set<string>(namedBy(saved));
     const rl: RelayRead[] = [];
     const reached = new Set<string>(); // connected, for either question, in this read
-    const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(rk?.list ?? null)));
+    this.#relisted(pk, listed());
     for (let round = 0; ; round++) {
       const asked = new Set(rl.map((r) => r.relay));
       // Every relay asked for this person before (it only grows), as it is now.
@@ -456,6 +464,7 @@ export class FollowEditor {
       for (const r of reads) if (r.reached) reached.add(r.relay);
       rl.push(...reads);
       rk = await this.#knownWritten(RELAY_LIST_KIND, pk);
+      this.#relisted(pk, listed());
       this.#noDrops(rl, RELAY_LIST_KIND);
       writes = this.#writes(rk);
       // Every relay list seen (checked, theirs), not only the newest: a relay one names may hold their newest follow list.
@@ -473,7 +482,6 @@ export class FollowEditor {
     this.#noDrops(fl, FOLLOW_LIST_KIND);
     // Both checked again, as things are now: one that connected for either question must have answered both.
     const listedNow = listed();
-    this.#relisted(pk, listedNow);
     const tolerated = this.#tolerated(pk);
     const skipped = [...this.#enough(rl, pk, writes, reached, listedNow, tolerated), ...this.#enough(fl, pk, writes, reached, listedNow, tolerated)]
       .filter((x, i, all) => all.findIndex((y) => y.relay === x.relay) === i);
