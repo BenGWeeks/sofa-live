@@ -157,25 +157,31 @@ The steps:
    - **The configured relays** (this TV's own) and **your signer's relays** (from your
      pairing): where Sofa reads and sends, and where your phone's apps are likely to have put
      your lists.
-   - **The relays your relay list (NIP-65, kind 10002) says you write to**, from K's relay list
-     and from any newer one a read finds (its relays asked in turn): where other apps send your
-     follow list.
+   - **The relays your relay lists (NIP-65, kind 10002) say you write to**: K's relay list,
+     and every relay list a relay sends in this read, newer or older (their relays asked in
+     turn): where other apps send your follow list.
+
+   **The relays asked only grow** while a change is under way: every relay an earlier read of
+   it asked (for the question, before signing, before sending) is asked again, for both lists,
+   even if a newer relay list no longer names it.
 
    Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
    `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,
    counted and sent to. Your relay list is asked of all of them, then your follow list (kind
    3). A relay has answered only if it says it has sent everything (EOSE). Every list that
-   arrives counts in K, whatever happens next. **Every relay asked must answer both questions
-   in full**; none is let off, as any of them may hold your newest list:
-   - **Not reached** (no connection in time): asked once more, waiting longer (12 seconds).
-     **Closed the question** (rate-limited, say): asked once more after a short pause. Still
-     not: "Couldn't reach <relay>, so nothing was changed. Try again later".
-   - **Reached but didn't finish** (no EOSE in time, or cut off part way): "Couldn't check all
-     your relays, so nothing was changed. Try again" (for a relay you write to: "Your relay …
-     didn't answer"). One that wants a log-in first, which this TV can't do, is named as such.
+   arrives counts in K, whatever happens next, from every attempt. **Every relay asked must
+   answer both questions in full**; none is let off, as any of them may hold your newest list:
+   - **Not reached** (no connection in time), or **reached but no EOSE in time**: asked once
+     more, waiting longer (12 seconds). **Closed the question** (rate-limited, say): asked once
+     more after a short pause. Still not: "Couldn't reach <relay>" (never connected) or "The
+     relay <relay> didn't answer" (for one you write to: "Your relay <relay> didn't answer"),
+     "so nothing was changed". One that wants a log-in first, which this TV can't do, is named
+     as such.
+   - **Anything a relay sent that couldn't be read**, on any attempt (too big for the caps, up
+     to about 2 MB and 30,000 tags for either list, a bad signature, not JSON, or cut off part
+     way): "The relay <relay> sent a follow list (or relay list) this TV couldn't read, so
+     nothing was changed". It isn't asked again: an older answer the second time can't hide it.
    - Relays need not agree or hold a list: empty ones don't outvote the one that has it.
-     Anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either list)
-     refuses it as "couldn't be read in full".
 2. **Only relays it can use:** every relay your relay list says you write to must be `wss://`
    on a public host. One written without a scheme (`relay.example.org`) is taken as
    `wss://relay.example.org`, as other apps do. One that isn't usable (`ws://`, an IP address,
@@ -209,18 +215,21 @@ The steps:
    and no more than 10 minutes after it (each person's newest), and the middle of their dates
    (the median; with an even number, the earlier middle one). So one person's clock, or one
    note dated ahead, can't decide it. Things seen this session (live streams, chat) are enough
-   if that median is under a minute old; otherwise the configured relays are asked for notes
-   (kind 1) too. Fewer than three people: "Couldn't check this TV's clock against the relays"
+   if that median is within a minute of this TV's clock; otherwise the configured relays are
+   asked for notes (kind 1) too: up to 100 from each, each person counted once, so one busy
+   person can't crowd out the others. Fewer than three people: "Couldn't check this TV's clock against the relays"
    (so a TV more than 10 minutes out is refused). The new list is dated now, but never later
    than the relays' time (a TV a few minutes fast dates it at the relays' time), and always
    one second after K if K is dated later (another device's clock ahead). If that is more than
    10 minutes past the relays' time, it is refused ("Your follow list is dated ahead of this
    TV's clock"): a list dated far in the future could not be replaced by any other app until
-   then. How old K is doesn't matter. The relays' time is taken again just before sending (this
-   TV's clock may have been changed while the phone was signing), and nothing dated more than
-   10 minutes past it is sent. A change of this TV's own, unconfirmed and dated more than 10
-   minutes past the relays' time (made while the clock was fast), is never sent again: K goes
-   back, as if every relay had refused it.
+   then. How old K is doesn't matter. The question (step 4) is prepared by the relays' time
+   too, never this TV's clock alone. The relays' time is taken again just before sending (this
+   TV's clock may have been changed while the phone was signing): nothing is sent dated later
+   than it, or than one second after the list it replaces (if that is later), and never more
+   than 10 minutes past it. A change of this TV's own, unconfirmed and dated so (made while the
+   clock was fast, or by an older version), is never sent again: K goes back, as if every relay
+   had refused it.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries
    65,535; the rest is room for what a signer adds): about 770 people, about 580 if every entry
    carries a relay hint, fewer with petnames. Whether that fits in practice also depends on your
@@ -278,27 +287,33 @@ after sign-out (it is your public list; signing in again starts from it). A chan
 for one account is never sent once another is active: each send checks the stored active
 account, and a switch stops the change first.
 
-Four limits, accepted as they are:
+What this can't protect against (accepted as it is):
 
 - **Every relay counts.** Every relay asked (the configured ones, your signer's, and every one
-  you write to) must answer both questions in full. If one is down, slow, rate-limiting or
-  wants a log-in to read, Follow names it and changes nothing until it answers (or, for one of
-  yours, you take it out of your relay list in another app). That is the safe way round: no
-  relay that might hold your newest list is skipped. But it means Follow can refuse more often
-  than you'd expect, and one dead configured relay stops it until it is back (or taken out of
-  this TV's config).
+  your relay lists name) must answer both questions in full. If one is down, slow,
+  rate-limiting or wants a log-in to read, Follow names it and changes nothing until it
+  answers (or, for one of yours, you take it out of your relay list in another app). That is
+  the safe way round, but Follow can refuse more often than you'd expect, and one dead
+  configured relay stops it until it is back (or taken out of this TV's config).
 - **The clock needs other people.** Follow needs things from three people, dated within 10
   minutes of this TV's clock, from the relays or seen this session. On quiet relays, or with
   this TV's clock more than 10 minutes out, it refuses ("Couldn't check this TV's clock").
+- **Relays never asked.** Follow reads only the relays above. A newer list that reached only
+  some other relay is not seen: the change is made to the newest list those hold.
+- **One relay, two addresses.** Relay addresses are compared in nostr-tools' normal form, so
+  `wss://host/tenant/` and `wss://host/tenant` are one relay. A relay that serves *different*
+  lists at addresses that differ only so is read and written at one of them.
 - **Two windows in the same instant.** If a second window of the app checks a newer list (made
   in another app) in the very moment before this window sends its change, and has not yet
   written it to K, this window can't see it, and sends: the same as two apps changing your list
   in the same few seconds, which no Nostr app can prevent. The other window then sees K move
   under it and says so.
-- **Not every relay you have.** Follow reads only the relays above (this TV's, your signer's,
-  and the ones your relay list says you write to). A newer list that reached only some other
-  relay, never one of those, is not seen: the change is made to the newest list those hold.
-  (Earlier, one of the configured and signer's relays was allowed to miss the read; none is now.)
+- **Storage that refuses.** If this TV's storage won't keep K or the signed list, nothing is
+  sent ("This TV's storage won't keep what Follow needs", or "may not have been saved"); a
+  storage that loses what it said it kept can't be caught.
+- **Relays that lie.** A relay that withholds your newest list on purpose (while saying it sent
+  everything), or other people's notes dated to mislead the clock check, can't be told from an
+  honest one. Lists themselves must carry your signature, so a relay can't make one up.
 
 Chat posting and zaps (in a build that has them) need you signed in, and **Allow posting** said
 once on the TV (Settings, or the first time): posts on Nostr are public and permanent. Follow
