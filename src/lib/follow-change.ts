@@ -41,6 +41,20 @@ import { plainLine } from './nostr/text.ts';
 
 /** A Follow or Unfollow that changed nothing (or may not have), and why: said to the viewer as it is. */
 export class FollowRefused extends Error {}
+/**
+ * Refused because a relay couldn't be reached or didn't answer. `stoppable`: it isn't configured,
+ * the signer's, or named by the newest relay list seen, so the person may choose to stop
+ * checking it (FollowEditor.stopChecking).
+ */
+export class RelayRefused extends FollowRefused {
+  readonly relay: string;
+  readonly pubkey: string;
+  readonly stoppable: boolean;
+  constructor(message: string, relay: string, pubkey: string, stoppable: boolean) {
+    super(message);
+    this.relay = relay; this.pubkey = pubkey; this.stoppable = stoppable;
+  }
+}
 /** Signed out, or signed in as someone else, or stopped: nothing more is done. */
 export class FollowCancelled extends Error {}
 
@@ -59,8 +73,8 @@ export const CLOCK_UNCHECKED = 'Couldn’t check this TV’s clock against the r
 export const RELAYS_CHANGED = 'Your relays changed while this was under way, so nothing was sent. Try again';
 /** Where the relays asked for a person's lists are kept (normal form), so a refused change never asks fewer next time. */
 export const consultedKey = (pubkey: string): string => `sofa-live:follow-relays:${pubkey}`;
-/** Relays that connected but didn't finish both questions (normal form): never skipped as dead until they finish. */
-export const pendingKey = (pubkey: string): string => `sofa-live:follow-relays-pending:${pubkey}`;
+/** Relays the person chose to stop checking (normal form): not asked unless configured, the signer's, or named by the newest relay list. */
+export const stoppedKey = (pubkey: string): string => `sofa-live:follow-relays-stopped:${pubkey}`;
 export const KEPT_FOR_NEXT = 'Couldn’t send your last change yet; it’s kept and will be included next time';
 export const TOO_MANY_NAMED_RELAYS = 'Your relay lists name too many relays to check, so nothing was changed';
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
@@ -80,7 +94,9 @@ const named = (relay: string): string => plainLine(relay.replace(/^(wss:\/\/[^/]
 export const writeRelaySilent = (relay: string): string => `Your relay ${named(relay)} didn’t answer, so nothing was changed`;
 export const writeRelayAuth = (relay: string): string => `Your relay ${named(relay)} wants this TV to log in before it reads, which it can’t, so nothing was changed`;
 export const relayUnreachable = (relay: string): string => `Couldn’t reach ${named(relay)}, so nothing was changed. Try again later`;
-export const skippedRelay = (relay: string): string => `Skipped ${named(relay)}: it couldn’t be reached and isn’t in your current relay list.`;
+export const stopCheckingLabel = (relay: string): string => `Stop checking ${named(relay)}`;
+export const stopCheckingTitle = (relay: string): string => `Stop checking ${named(relay)}?`;
+export const STOP_CHECKING_BODY = 'It’s not in your current relay list. If it holds a newer follow list, that list won’t be seen.';
 export const relaySilent = (relay: string): string => `The relay ${named(relay)} didn’t answer, so nothing was changed. Try again later`;
 export const relayUnreadable = (relay: string, kind: number): string =>
   `The relay ${named(relay)} sent a ${kind === RELAY_LIST_KIND ? 'relay' : 'follow'} list this TV couldn’t read, so nothing was changed`;
@@ -118,10 +134,6 @@ export interface FollowPlan {
   count: number;
   /** Where it was read from. */
   readFrom: string[];
-  /** Relays named only by older relay lists that couldn't be reached at all: skipped (said in the question). */
-  skipped: string[];
-  /** Every relay that connected, for any question, in this change so far: never skipped after. */
-  reached: string[];
 }
 
 type Paired = Account & { session: NonNullable<Account['session']> };
@@ -155,7 +167,7 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((r
   signal.addEventListener('abort', done, { once: true });
 });
 
-interface Read { known: Known; relayListId: string | null; readFrom: string[]; sendTo: string[]; skipped: string[]; done: string[] }
+interface Read { known: Known; relayListId: string | null; readFrom: string[]; sendTo: string[]; mayForget: string[] }
 
 export class FollowEditor {
   #host: FollowHost;
@@ -305,7 +317,7 @@ export class FollowEditor {
    * a log-in), after a pause. What every attempt sent is kept, and anything a relay sent that
    * couldn't be read, on any attempt, is a drop (refused: not asked again).
    */
-  async #each(relays: string[], kind: number, pubkey: string, signal: AbortSignal, reached: Set<string>): Promise<RelayRead[]> {
+  async #each(relays: string[], kind: number, pubkey: string, signal: AbortSignal): Promise<RelayRead[]> {
     const filters = kind === FOLLOW_LIST_KIND ? followFilter(pubkey) : [{ kinds: [kind], authors: [pubkey], limit: 2 }];
     const onEvent = (e: Event) => this.see(kind, pubkey, e);
     const ask = async (relay: string, maxWaitMs?: number): Promise<RelayRead> => {
@@ -323,11 +335,9 @@ export class FollowEditor {
     };
     const once = async (relay: string): Promise<RelayRead> => {
       const first = await ask(relay);
-      if (first.reached) reached.add(relay);
       if (signal.aborted || first.answered || first.auth || first.dropped) return first;
       if (first.closed) await pause(CLOSED_RETRY_MS, signal);
       const again = await ask(relay, first.closed ? undefined : RETRY_WAIT_MS);
-      if (again.reached) reached.add(relay);
       // (A drop on the first: not asked again, refused.) Reached on either attempt: reached.
       return { ...again, reached: first.reached || again.reached, events: [...first.events, ...again.events] };
     };
@@ -343,19 +353,16 @@ export class FollowEditor {
    * log-in wanted; never reached ("couldn't reach"); reached but closed the question or no EOSE
    * in time ("didn't answer").
    */
-  #enough(reads: RelayRead[], writes: string[], reached: Set<string>, mayMiss: Set<string> = new Set()): void {
+  #enough(reads: RelayRead[], pubkey: string, writes: string[], reached: Set<string>, listed: Set<string>): void {
     const isWrite = new Set(writes.map((r) => normalizeURL(r)));
     for (const r of reads) {
       if (r.answered) continue;
       if (r.auth) throw new FollowRefused(writeRelayAuth(r.relay));
-      // Never connected, for any question, in this change: (named only by older relay lists) skipped, said; else refused.
-      if (!reached.has(r.relay)) {
-        if (mayMiss.has(r.relay)) continue;
-        throw new FollowRefused(relayUnreachable(r.relay));
-      }
-      throw new FollowRefused(isWrite.has(normalizeURL(r.relay)) ? writeRelaySilent(r.relay) : relaySilent(r.relay));
+      const message = !reached.has(r.relay) ? relayUnreachable(r.relay) : isWrite.has(normalizeURL(r.relay)) ? writeRelaySilent(r.relay) : relaySilent(r.relay);
+      throw new RelayRefused(message, r.relay, pubkey, !listed.has(r.relay));
     }
   }
+
 
   /** Something a relay sent that couldn't be read (on any attempt): refused, naming it. */
   #noDrops(reads: RelayRead[], kind: number): void {
@@ -374,39 +381,42 @@ export class FollowEditor {
   /**
    * Look for newer lists (relay list, then follow list) everywhere they might be; K is then the
    * base. The relays asked only grow: the configured and signer's relays, `earlier` (every relay
-   * an earlier read of this change asked), every relay K's relay list names (as saved, before
-   * anything is asked), and every relay any relay list seen names (K's, or one a relay sent, even
-   * an older one; every r tag, whatever its marker). Every relay asked for the relay list is
-   * asked for the follow list too. One named only by older relay lists (none of the others) that
-   * can't be reached at all, even asked again, is skipped (`skipped`, said in the question).
+   * an earlier read of this change asked), every relay asked for this person before (kept until
+   * a change is sent and accepted), every relay K's relay list names (as saved, before anything
+   * is asked), and every relay any relay list seen names (K's, or one a relay sent, even an older
+   * one; every r tag, whatever its marker). Every relay asked for the relay list is asked for the
+   * follow list too, and every one must answer both in full. Not asked: one the person chose to
+   * stop checking, unless configured, the signer's, or named by the newest relay list.
    */
-  async #read(account: Paired, signal: AbortSignal, earlier: string[], reached: Set<string>): Promise<Read> {
+  async #read(account: Paired, signal: AbortSignal, earlier: string[] = []): Promise<Read> {
     const pk = account.pubkey;
     const home = uniqueRelays(this.#host.relays(), account.session.bunker.relays, earlier);
     if (!home.length) throw new FollowRefused(NO_FOLLOW_LIST);
     const namedBy = (k: Known | null): string[] => (k ? [...namedRelays(k.list), ...namedBy(k.prev)] : []);
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
-    const savedNamed = namedBy(saved);
-    const consulted = this.#kept(consultedKey(pk)); // every relay asked for this person before, until pruned
-    const pending = this.#kept(pendingKey(pk)); // connected before without finishing: must finish
+    const consulted = this.#kept(consultedKey(pk)); // every relay asked for this person before, until a send lets it go
+    const stopped = new Set(this.#kept(stoppedKey(pk)));
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
     let writes: string[] = [];
-    const named = new Set<string>(savedNamed);
+    const named = new Set<string>(namedBy(saved));
     const rl: RelayRead[] = [];
+    const reached = new Set<string>(); // connected, for either question, in this read
+    const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(rk?.list ?? null)));
     for (let round = 0; ; round++) {
       const asked = new Set(rl.map((r) => r.relay));
-      const planned = uniqueRelays(home, consulted, pending, writes, [...named]); // (pending is kept in consulted too; asked even if not)
+      const always = listed();
+      const planned = uniqueRelays(home, consulted, writes, [...named]).filter((r) => always.has(r) || !stopped.has(r));
       // Counted before any is asked (with all this change has asked: `earlier` is in home).
       if (planned.length > MAX_NAMED_RELAYS) throw new FollowRefused(TOO_MANY_NAMED_RELAYS);
       const ask = planned.filter((r) => !asked.has(r));
       if (!ask.length) break;
       if (round > 3) throw new FollowRefused(RELAYS_CHANGED);
       this.#keep(consultedKey(pk), ask); // kept before it is asked: a refusal never shrinks what the next change asks
-      const reads = await this.#each(ask, RELAY_LIST_KIND, pk, signal, reached);
+      const reads = await this.#each(ask, RELAY_LIST_KIND, pk, signal);
+      for (const r of reads) if (r.reached) reached.add(r.relay);
       rl.push(...reads);
-      this.#unfinished(pk, reads, reached);
       rk = await this.#knownWritten(RELAY_LIST_KIND, pk);
       this.#noDrops(rl, RELAY_LIST_KIND);
       writes = this.#writes(rk);
@@ -416,35 +426,21 @@ export class FollowEditor {
       }
       for (const w of namedRelays(rk?.list ?? null)) named.add(w);
     }
-    // Named only by older relay lists (or asked before, and no longer named), and never connected: may be missed.
-    const newestNamed = namedRelays(rk?.list ?? null);
-    const current = new Set(uniqueRelays(home, writes, savedNamed, newestNamed));
-    const unfinished = new Set(pending);
-    const mayMiss = new Set(rl.map((r) => r.relay).filter((r) => !current.has(r) && !unfinished.has(r))); // (#enough skips one only if never reached)
-    this.#enough(rl, writes, reached, mayMiss);
+    this.#enough(rl, pk, writes, reached, listed());
     // The follow list, from every relay asked for the relay list.
     const readFrom = uniqueRelays(rl.map((r) => r.relay));
-    const fl = await this.#each(readFrom, FOLLOW_LIST_KIND, pk, signal, reached);
-    // Connected for either question, now (one first reached for the follow list counts for both).
-    this.#unfinished(pk, [...rl, ...fl], reached);
+    const fl = await this.#each(readFrom, FOLLOW_LIST_KIND, pk, signal);
+    for (const r of fl) if (r.reached) reached.add(r.relay);
     const known = await this.#knownWritten(FOLLOW_LIST_KIND, pk);
     this.#noDrops(fl, FOLLOW_LIST_KIND);
-    this.#enough(rl, writes, reached, mayMiss);
-    this.#enough(fl, writes, reached, mayMiss);
-    // Sent only where both its questions (relay list and follow list) were answered in full in
-    // this read: as #enough refuses otherwise, every one of them (kept, should that ever change).
-    const answered = (reads: RelayRead[]) => new Set(reads.filter((r) => r.answered).map((r) => r.relay));
-    const relayListDone = answered(rl), followListDone = answered(fl);
-    const done = readFrom.filter((r) => relayListDone.has(r) && followListDone.has(r));
-    const sendTo = uniqueRelays(this.#host.relays(), writes).filter((r) => done.includes(r));
-    const skipped = readFrom.filter((r) => !done.includes(r));
-    this.#keep(pendingKey(pk), [], done); // finished now
+    this.#enough(fl, pk, writes, reached, listed());
+    // Every relay asked answered both in full: sent to the configured relays and where they write.
+    const sendTo = uniqueRelays(this.#host.relays(), writes);
     if (!known) throw new FollowRefused(NO_FOLLOW_LIST); // never a list from nothing
     if (known.conflict) throw new FollowRefused(CONFLICT);
-    // May be let go of once this change is through: answered in full and named by no current
-    // list (not the newest relay list, not configured, not the signer's), or skipped.
-    const keep = new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, newestNamed));
-    return { known, relayListId: rk?.list.id ?? null, readFrom: readFrom.filter((r) => !skipped.includes(r)), sendTo, skipped, done: [...done.filter((r) => !keep.has(r)), ...skipped] };
+    // May be let go of once a change is sent and accepted: named by no current list.
+    const keep = listed();
+    return { known, relayListId: rk?.list.id ?? null, readFrom, sendTo, mayForget: readFrom.filter((r) => !keep.has(r)) };
   }
 
   /** Relays kept under `key` (normal form): NO_STORAGE if unreadable. */
@@ -469,14 +465,16 @@ export class FollowEditor {
     } catch { throw new FollowRefused(NO_STORAGE); }
   }
 
-  /** Every relay that connected without answering both questions in full: kept as unfinished (it must finish). */
-  #unfinished(pubkey: string, reads: RelayRead[], reached: Set<string>): void {
-    const left = reads.filter((r) => !r.answered && reached.has(r.relay)).map((r) => r.relay);
-    if (left.length) this.#keep(pendingKey(pubkey), left);
+  /**
+   * The person chose to stop checking `relay` (not configured, the signer's, or in the newest
+   * relay list: those are never offered): it is forgotten, and not asked again unless one of
+   * those names it. False if storage won't keep it.
+   */
+  stopChecking(pubkey: string, relay: string): boolean {
+    let r: string;
+    try { r = normalizeURL(relay); } catch { return false; }
+    try { this.#keep(consultedKey(pubkey), [], [r]); this.#keep(stoppedKey(pubkey), [r]); return true; } catch { return false; }
   }
-
-
-
   /**
    * Step one: read, and work out the change from K (to show in the confirmation). Nothing is
    * signed or sent. A list too big to sign, or dated too far ahead, is refused here.
@@ -485,14 +483,13 @@ export class FollowEditor {
     const account = this.#account(pairing);
     const stop = this.#guard(account.pubkey, signal);
     try {
-      const reached = new Set<string>();
-      const { known, readFrom, skipped } = await this.#read(account, stop.signal, [], reached);
+      const { known, readFrom } = await this.#read(account, stop.signal);
       if (stop.signal.aborted || !this.#host.accountFor(pairing)) throw new FollowCancelled('Accounts changed on this TV');
       const base = known.list;
       const tags = changedTags(base, pubkey, action);
       // Dated by the relays' time (never this TV's clock alone), as it will be when confirmed.
       if (tags) { this.#template(base, tags, account.pubkey, await this.#witness(account.pubkey, stop.signal)); this.#notTooMany(known); }
-      return { pubkey, action, pairing, base, tags, resend: !tags && resendable(known, pubkey), count: followCount(base), readFrom, skipped, reached: [...reached] };
+      return { pubkey, action, pairing, base, tags, resend: !tags && resendable(known, pubkey), count: followCount(base), readFrom };
     } finally { stop.done(); }
   }
 
@@ -578,10 +575,7 @@ export class FollowEditor {
     const { pubkey: who, action } = plan;
     const done: FollowDone = action === 'follow' ? 'followed' : 'unfollowed';
     const stillHere = () => !signal.aborted && !!this.#host.accountFor(plan.pairing);
-    // Connected in this change: never skipped after. (Each is in plan.readFrom too, so never one
-    // named only by older lists here; kept so that holds should that ever change.)
-    const reached = new Set(plan.reached);
-    const first = await this.#read(account, signal, plan.readFrom, reached);
+    const first = await this.#read(account, signal, plan.readFrom);
     if (!stillHere()) throw new FollowCancelled('Accounts changed on this TV');
     if (first.known.list.id !== plan.base.id) throw new FollowRefused(CHANGED_BEFORE);
     if (!coversRelays(first.readFrom, plan.readFrom)) throw new FollowRefused(RELAYS_CHANGED);
@@ -614,7 +608,7 @@ export class FollowEditor {
       if (!signedAsAsked(event, template, pk)) throw new FollowRefused('Your phone signed something other than what was asked, so nothing was sent');
     }
     // Anything newer, anywhere? (The read takes it into K; G then says no.)
-    const again = await this.#read(account, signal, first.readFrom, reached).catch((e: unknown) => {
+    const again = await this.#read(account, signal, first.readFrom).catch((e: unknown) => {
       if (e instanceof FollowRefused && e.message === CONFLICT) throw new FollowRefused(CHANGED_MEANWHILE);
       throw e;
     });
@@ -653,24 +647,19 @@ export class FollowEditor {
     }
     // G and the account, right before each send.
     const go = () => mayGo(kNow(), event, parent, who, action) && relaysNow();
-    // Once the guard first lets it go: relays no current list names, answered in full in both
-    // reads (or skipped), are let go of. Any refusal before then lets go of none.
-    const letGo = again.done.filter((r) => first.done.includes(r));
-    let pruned = false;
-    const mayPublish = () => {
-      const ok = !signal.aborted && samePairing(loadAccount(this.#host.storage), account) && go();
-      if (ok && !pruned) {
-        pruned = true;
-        try { this.#keep(consultedKey(pk), [], letGo); this.#keep(pendingKey(pk), [], letGo); } catch { /* kept: asked again next time */ }
-      }
-      return ok;
-    };
+    const mayPublish = () => !signal.aborted && samePairing(loadAccount(this.#host.storage), account) && go();
     const sendTo = again.sendTo; // where the last read finished
     let result: PublishResult;
     try {
       result = await this.#host.publish(event, sendTo, { signal, mayPublish });
     } catch {
       throw new FollowRefused(MAYBE_SAVED);
+    }
+    // Sent, and accepted by a relay (an OK): relays no current list names, that answered both
+    // questions in full in both reads after the question, are let go of. Never before.
+    if (result.ok.length) {
+      const letGo = again.mayForget.filter((r) => first.readFrom.includes(r));
+      try { this.#keep(consultedKey(pk), [], letGo); } catch { /* kept: asked again next time */ }
     }
     const refused = new Set((result.rejected ?? []).map((r) => normalizeURL(r)));
     const rejected = !result.ok.length && result.sent.length > 0 && result.sent.every((r) => refused.has(normalizeURL(r)));

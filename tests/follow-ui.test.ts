@@ -7,7 +7,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { consultedKey, FOLLOW_EXPLAINED_KEY, relayUnreachable, resetApp, STOP_CHECKING_BODY, stoppedKey, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, loadAccounts, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts } from '../src/lib/nostr/account.ts';
 import { switchTo } from '../src/ui/accounts.ts';
 import type { Screen } from '../src/lib/nav/router.svelte.ts';
@@ -125,6 +125,53 @@ describe('the Follow button', () => {
     expect(dialogText()).toContain('Your list: 2 people');
     expect(dialogText()).toContain('This updates your public Nostr follow list.');
     expect(dialogText()).not.toContain('Follow lists on Nostr are public');
+  });
+
+  it('a relay no current list names can’t be reached: Stop checking is offered, asked first, forgets only it, and runs no Follow; the next Follow doesn’t ask it', async () => {
+    await start();
+    const X = 'wss://x.example.org/', Y = 'wss://y.example.org/';
+    store.set(consultedKey(me.pk), JSON.stringify([X, Y]));
+    const real = reader.query.bind(reader);
+    const asked: string[] = [];
+    reader.query = async (relays, filters, options) => {
+      asked.push(...relays);
+      if (relays.includes(X)) throw new Error('No relay answered');
+      return real(relays, filters, options);
+    };
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(dialogText()).toContain(relayUnreachable(X)));
+    expect(buttonNamed('Stop checking wss://x.example.org')).toBeTruthy();
+    click(buttonNamed('Stop checking wss://x.example.org'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Stop checking wss://x.example.org?'));
+    expect(dialogText()).toContain(STOP_CHECKING_BODY);
+    expect(STOP_CHECKING_BODY).toBe('It’s not in your current relay list. If it holds a newer follow list, that list won’t be seen.');
+    expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X); // nothing yet
+    click(buttonNamed('Stop checking'));
+    await vi.waitFor(() => expect(toasts()).toContain('Sofa Live no longer checks wss://x.example.org for your lists'));
+    const kept = JSON.parse(store.get(consultedKey(me.pk))!) as string[];
+    expect(kept).not.toContain(X);
+    expect(kept).toContain(Y);
+    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([X]);
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    asked.length = 0;
+    await ask('Follow Goat Farmer?');
+    expect(asked).not.toContain(X);
+    expect(asked).toContain(Y);
+  });
+
+  it('a configured relay can’t be reached: said, and no Stop checking (it must be fixed where it is set)', async () => {
+    await start();
+    const real = reader.query.bind(reader);
+    reader.query = async (relays, filters, options) => {
+      if (relays.includes('wss://relay.example.org/') && filters.some((f) => f.kinds?.includes(3) || f.kinds?.includes(10002))) throw new Error('No relay answered');
+      return real(relays, filters, options);
+    };
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(toasts()).toContain(relayUnreachable('wss://relay.example.org/')));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('Cancel changes nothing, and asks nothing of the phone', async () => {
