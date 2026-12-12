@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, RELAYS_INCOMPLETE, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -233,7 +233,7 @@ export class LiveApp {
       },
       publish: (event, relays, options) => this.#publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
-      seenFromOthers: (pubkey, since, until) => this.#recent.some((r) => r.pubkey !== pubkey && r.at >= since && r.at <= until),
+      newestFromOthers: (pubkey, since, until) => this.#recent.reduce<number | null>((m, r) => (r.pubkey !== pubkey && r.at >= since && r.at <= until && (m === null || r.at > m) ? r.at : m), null),
     }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
     // Another window signing out (or in as someone else) asks this one to stop its follow change.
     this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);

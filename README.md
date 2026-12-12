@@ -152,19 +152,31 @@ thing, and checks one thing before anything goes out (`src/lib/follow-change.ts`
 
 The steps:
 
-1. **Reads your relay list, then your follow list, in full, relay by relay:** your relay list
-   (NIP-65, kind 10002) from the configured relays, your signer's relays and those K's relay
-   list names, then from the relays a newer one names (asked in turn). Then your follow list
-   from all of them. A relay has answered only if it says it has sent everything (EOSE): one
-   that runs out of time without saying anything hasn't. **Every relay you write to must
-   answer**, both questions; else "Your relay … didn't answer" (or, for one that wants a log-in
-   first, which this TV can't do, says so), naming it. Of the configured and signer's relays,
-   all but one must answer when there are three or more. Relays need not agree or hold a list:
-   empty ones don't outvote the one that has it. A relay still answering when the time runs out
-   hasn't answered (what it did send counts in K). A relay cut off part way through its answer
-   (too many messages or lists, past the read's budget of all characters, or its connection
-   lost), or anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either
-   list), refuses it as "couldn't be read in full".
+1. **Reads your relay list, then your follow list, in full, relay by relay.** The relays
+   asked, and why:
+   - **The configured relays** (this TV's own) and **your signer's relays** (from your
+     pairing): where Sofa reads and sends, and where your phone's apps are likely to have put
+     your lists.
+   - **The relays your relay list (NIP-65, kind 10002) says you write to**, from K's relay list
+     and from any newer one a read finds (its relays asked in turn): where other apps send your
+     follow list.
+
+   Your relay list is asked of all of them, then your follow list (kind 3). A relay has
+   answered only if it says it has sent everything (EOSE). Every list that arrives counts in
+   K, whatever happens next. Then:
+   - **A relay that was reached but didn't finish its answer** (no EOSE in time, it closed the
+     question, or it was cut off part way) refuses the change: it may hold a newer list, and a
+     list built without it, sent to it, would replace that list. "Couldn't check all your
+     relays, so nothing was changed. Try again". A relay you write to says why instead, naming
+     it ("Your relay … didn't answer", or, for one that wants a log-in first, which this TV
+     can't do, says so).
+   - **A relay that couldn't be reached at all** (no connection) is unavailable: it isn't sent
+     the list. Every relay you write to must be reached; of the configured and signer's relays,
+     one may be unavailable when there are three or more ("Couldn't load your follow list"
+     otherwise).
+   - Relays need not agree or hold a list: empty ones don't outvote the one that has it.
+     Anything dropped (too big for the caps, up to about 2 MB and 30,000 tags for either list)
+     refuses it as "couldn't be read in full".
 2. **Only relays it can use:** every relay your relay list says you write to must be `wss://`
    on a public host. One written without a scheme (`relay.example.org`) is taken as
    `wss://relay.example.org`, as other apps do. One that isn't usable (`ws://`, an IP address,
@@ -193,16 +205,17 @@ The steps:
    list names them more than once, every one: the one approved exception). Keys are compared
    without regard to upper or lower case. Every other tag stays exactly as it was, in order, and
    so does the content. **The clock:** this TV's clock is trusted (it is set automatically, by
-   NTP). The new list is dated now, or one second after K if K is dated later (another device's
-   clock ahead). If that would put it more than 10 minutes past now, it is refused ("Your follow
-   list is dated ahead of this TV's clock"): a list dated far in the future could not be
-   replaced by any other app until then. How old K is doesn't matter. One check that the TV's
-   clock isn't an hour or more ahead: something from someone other than whoever is signed in,
-   dated within the last hour by it and no more than 10 minutes ahead, must have been seen (a
-   live stream, a chat message, this session), or else, before your phone is asked, the
-   configured relays are asked for a few notes (kind 1) dated so; one from someone else, with a
-   good signature, is enough. None: "Couldn't check this TV's
-   clock against the relays". A change of this TV's own, unconfirmed and dated more than 10
+   NTP), within 10 minutes of the relays'. Before your phone is asked, something from someone
+   other than whoever is signed in, with a good signature, dated no more than 10 minutes before
+   this TV's clock and no more than 10 minutes after it, must have been seen: a live stream or
+   a chat message this session (if within the last minute), or else a few notes (kind 1) the
+   configured relays are asked for. None: "Couldn't check this TV's clock against the relays".
+   The new list is dated now, but never more than 1 minute past the newest such note (a TV
+   running up to 10 minutes fast still dates it no more than a minute ahead), and always one
+   second after K if K is dated later (another device's clock ahead). If that would put it more
+   than 1 minute past the newest note, or more than 10 minutes past this TV's clock, it is
+   refused ("Your follow list is dated ahead of this TV's clock"): a list dated in the future
+   could not be replaced by any other app until then. How old K is doesn't matter. A change of this TV's own, unconfirmed and dated more than 10
    minutes ahead (made while the clock was fast), is never sent again: K goes back, as if every
    relay had refused it.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries
@@ -212,8 +225,10 @@ The steps:
    it is not sent. It needs no "Allow posting": the question in step 4, and your phone's own
    prompt, are the consent, each time.
 8. **Reads again, keeps it, then sends:** it reads once more (a newer list, a newer relay list,
-   or a relay gone, and nothing is sent), makes the signed list K (see above), and sends it to
-   the configured relays and the relays you write to, each send checking first that the same
+   or a relay gone, and nothing is sent; a relay reached that doesn't finish refuses, as in step
+   1), makes the signed list K (see above), and sends it to the configured relays and the relays
+   you write to, **only those whose answer to that last read finished** (one unavailable then
+   isn't sent it), each send checking first that the same
    account is still signed in, and G. Then:
    - **A relay said OK** (or "duplicate:", it has it already)**:** done (confirmed); the button
      and the From people you follow row show it, as do other windows. A change a relay has sent
