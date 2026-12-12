@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
-  import { app, SAVE_FAILED, sayHowApprovalWent } from '../../lib/app.svelte.ts';
+  import { app, SAVE_FAILED, sayHowApprovalWent, shortRelay, ALWAYS_WAIT_LABEL, alwaysWaiting, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, skipConfirmTitle } from '../../lib/app.svelte.ts';
   import { askSignOut } from '../accounts.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
@@ -25,6 +25,21 @@
       onConfirm: () => { if (app.setHideAdult(false)) app.toast('Adult streams shown, tagged 18+'); else app.toast(SAVE_FAILED, 'error'); },
     });
   }
+
+  const followRelays = $derived(FOLLOWING && pubkey ? app.followRelays : null);
+
+  function skipWhenDown(relay: string) {
+    const pairing = app.pairing;
+    app.router.openDialog({
+      kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true, pairing,
+      onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(`${shortRelay(relay)} will be skipped when it can’t be reached or read`); }); },
+    });
+  }
+
+  function alwaysWait(relay: string) {
+    void app.alwaysWaitFor(app.pairing, relay).then((done) => { if (done) app.toast(alwaysWaiting(relay)); });
+  }
+
 
   function allowPosting() {
     if (!POSTS) return;
@@ -74,6 +89,28 @@
         <p class="relays">{#each app.relays as relay, i (relay)}{#if i}<span class="sep muted">·</span>{/if}<code>{relay}</code>{/each}</p>
       </div>
     </div>
+    {#if followRelays?.skippable.length}
+      <div class="item">
+        <div>
+          <h3>Relays checked for your follow list</h3>
+          <p class="muted small">Before each Follow or Unfollow, Sofa Live also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can let Follow skip one when it can’t be reached.</p>
+          {#each followRelays.skippable as relay (relay)}
+            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`skip:${relay}`} onclick={() => skipWhenDown(relay)}>{SKIP_LABEL}</button></div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if followRelays?.skipped.length}
+      <div class="item">
+        <div>
+          <h3>Relays skipped when down</h3>
+          <p class="muted small">Still checked when they can be reached. To make Follow wait for one every time, choose Always wait for it.</p>
+          {#each followRelays.skipped as relay (relay)}
+            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`always-wait:${relay}`} onclick={() => alwaysWait(relay)}>{ALWAYS_WAIT_LABEL}</button></div>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <div class="group">
@@ -103,6 +140,7 @@
   .item h3 { font-size: 1.9rem; margin-bottom: 0.3rem; }
   .item > div:first-child { min-width: 0; flex: 1; }
   .relays { margin-top: 0.6rem; }
+  .relay-row { margin-top: 0.5rem; align-items: center; gap: 1rem; }
   .toggle { min-width: 9rem; justify-content: center; }
   .toggle.on:not(:focus) { background: var(--surface-3); box-shadow: inset 0 0 0 0.2rem var(--fg); }
   .sep { margin: 0 0.8rem; }

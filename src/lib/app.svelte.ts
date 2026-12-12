@@ -10,7 +10,7 @@
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../shared/features.ts';
 import { FOLLOW_LIST_KIND, FOLLOW_READ, knownKey, unconfirmed, type FollowAction, type Known } from './live/follow-edit.ts';
-import { FollowCancelled, FollowEditor, type FollowDone, type FollowPlan } from './follow-change.ts';
+import { FOLLOW_IN_PROGRESS, FollowCancelled, FollowEditor, stillListed, type FollowDone, type FollowPlan } from './follow-change.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ServerConfig } from '../../shared/api.ts';
 import { fetchConfig } from './api.ts';
@@ -68,8 +68,8 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE, NOT_IN_FULL,
-  NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, SKIPS_FOR_KEY, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, SKIP_CONFIRM_LABEL, ALWAYS_WAIT_LABEL, alwaysWaiting, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, type Skipped, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
+  NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
 /** Set once the viewer has been told, the first time, that follow lists are public. */
@@ -143,7 +143,14 @@ const accountOf = ({ pubkey, pairedAt, session, approvedAt }: Account): Account 
 export class LiveApp {
   router = new Router();
   /** The server's config; null until it has been read (and then no relay is contacted). */
-  config = $state<ServerConfig | null>(null);
+  #serverConfig = $state<ServerConfig | null>(null);
+  /** The server's config (its relays). A change ends, at once, every skip (when down) a relay it names had. */
+  get config(): ServerConfig | null { return this.#serverConfig; }
+  // Never assign it inside $derived or $effect: it writes storage (skips ended) as it is set.
+  set config(next: ServerConfig | null) {
+    this.#serverConfig = next;
+    this.#skipsMayHaveEnded();
+  }
   /** The config couldn't be read: CONFIG_FAILED, with Retry. */
   configError = $state('');
   streams = $state<LiveStream[]>([]);
@@ -233,7 +240,7 @@ export class LiveApp {
       },
       publish: (event, relays, options) => this.#publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
-      seenFromOthers: (pubkey, since, until) => this.#recent.some((r) => r.pubkey !== pubkey && r.at >= since && r.at <= until),
+      recentFromOthers: (pubkey, since, until) => this.#recent.filter((r) => r.pubkey !== pubkey && r.at >= since && r.at <= until).map((r) => ({ ...r })),
     }, deps.locks !== undefined ? deps.locks : (globalThis.navigator?.locks ?? null));
     // Another window signing out (or in as someone else) asks this one to stop its follow change.
     this.#channel = deps.channel !== undefined ? deps.channel : (typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-live-follow') : null);
@@ -390,13 +397,13 @@ export class LiveApp {
     return { waiting: this.#lookups.length, running: this.#running };
   }
 
-  /** Keep the two newest people seen (so at least one is someone other than whoever is signed in by then). */
+  /** Keep the eight newest people seen (Follow's clock check needs three, other than whoever is signed in by then). */
   #sawAt(pubkey: string, at: number): void {
     if (at > this.now() + 600) return;
     const mine = this.#recent.find((r) => r.pubkey === pubkey);
     if (mine) { if (at > mine.at) mine.at = at; } else this.#recent.push({ pubkey, at });
     this.#recent.sort((a, b) => b.at - a.at);
-    this.#recent.length = Math.min(this.#recent.length, 2);
+    this.#recent.length = Math.min(this.#recent.length, 8);
   }
 
   /** The signed-in person's profile and follow list. */
@@ -546,7 +553,8 @@ export class LiveApp {
       // Counted first: a change that then fails only makes open questions ask again.
       if (!bumpAccountsRev(this.storage)) return 'not-saved';
       if (!saveAccounts(this.storage, next.list)) return 'not-saved';
-      if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); return 'not-saved'; }
+      if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); this.#skipsMayHaveEnded(); return 'not-saved'; }
+      this.#skipsMayHaveEnded(); // an account (its signer's relays) may be new
       this.#take(next.active);
       this.accounts = next.list;
       return 'done';
@@ -793,6 +801,50 @@ export class LiveApp {
   commitFollow(plan: FollowPlan, signal?: AbortSignal): Promise<FollowDone> {
     if (!FOLLOWING) return Promise.reject(new NotAllowed('Following is not in this version'));
     return this.#follow.commit(plan, signal);
+  }
+
+  /**
+   * Skip `relay` when it's down, for the account of `pairing` (the one the question was asked
+   * for), checked again now (FollowEditor.skipWhenDown). Says what went wrong; true if done.
+   */
+  async skipRelayWhenDown(pairing: string | null, relay: string): Promise<boolean> {
+    const how = await this.#follow.skipWhenDown(pairing, relay);
+    this.#relaysRev++;
+    if (how === 'skipping') return true;
+    if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
+    else if (how === 'listed') this.toast(stillListed(relay), 'error');
+    else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
+    else this.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
+    return false;
+  }
+
+  /** Always wait for a relay skipped when down (Settings), checked again now (FollowEditor.alwaysWait). Says what went wrong; true if done. */
+  async alwaysWaitFor(pairing: string | null, relay: string): Promise<boolean> {
+    const how = await this.#follow.alwaysWait(pairing, relay);
+    this.#relaysRev++;
+    if (how === 'waiting') return true;
+    if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
+    else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
+    else this.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
+    return false;
+  }
+
+  #relaysRev = $state(0);
+  /** The configuration or a stored account changed: skips (when down) that no longer hold end now, for every account. */
+  #skipsMayHaveEnded(): void {
+    if (!this.#follow) return; // (not yet made: nothing has been read)
+    const accounts: { pubkey: string; signer: string[] }[] = [];
+    try { for (const a of [...loadAccounts(this.storage), loadAccount(this.storage)]) if (a) accounts.push({ pubkey: a.pubkey, signer: a.session?.bunker.relays ?? [] }); } catch { /* each read checks again */ }
+    this.#follow.endStaleSkipsEverywhere(accounts);
+    this.#relaysRev++;
+  }
+
+  /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
+  get followRelays(): { skippable: string[]; skipped: string[] } | null {
+    void this.#relaysRev;
+    const account = this.account;
+    if (!account?.session) return null;
+    return this.#follow.relaysChecked(account.pubkey, account.session.bunker.relays);
   }
 
   /** Has this TV told the viewer, once, that follow lists are public? */

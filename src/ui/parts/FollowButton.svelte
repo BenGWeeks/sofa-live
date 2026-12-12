@@ -12,7 +12,7 @@
    * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
-  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged } from '../../lib/app.svelte.ts';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, SKIP_OFFER_BODY, skipConfirmTitle, skipOfferTitle, skippedRelay, skipping } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -31,12 +31,28 @@
   function sayWhy(e: unknown, pairing: string | null) {
     if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { app.toast(e.message, 'error'); return; }
     if (app.pairing !== pairing) return;
+    if (e instanceof RelayRefused && e.stoppable) { offerToSkip(e, pairing); return; }
     if (e instanceof PairingChanged || e instanceof FollowCancelled) app.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused || e instanceof NotAllowed || e instanceof SignatureRefused) app.toast(e.message, 'error');
     else if (e instanceof PairingOverBudget) app.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
     else if (e instanceof PhoneSilent) app.toast(e.message, 'error'); // says to pair again (and the account menu offers it)
     else if (e instanceof PairingCancelled) app.toast(`${e.message}, so nothing was changed`, 'error');
     else app.toast('Something went wrong, so nothing was changed. Try again', 'error');
+  }
+
+  /**
+   * A relay no current list names couldn't be reached, didn't answer, or wants a log-in: say so,
+   * and offer to skip it when down (asked first). Nothing else changes; no Follow runs.
+   */
+  function offerToSkip(e: RelayRefused, pairing: string | null) {
+    const { relay } = e;
+    app.router.openDialog({
+      kind: 'confirm', title: skipOfferTitle(e), body: SKIP_OFFER_BODY, confirmLabel: SKIP_LABEL, dismissLabel: 'Close', pairing,
+      onConfirm: () => app.router.openDialog({
+        kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true, pairing,
+        onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(skipping(relay)); }); },
+      }),
+    });
   }
 
   async function ask() {
@@ -58,7 +74,7 @@
         : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, app.now())}.`;
       app.router.openDialog({
         kind: 'confirm', title: `${verb} ${who}?`, confirmLabel: verb, pairing,
-        body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
+        body: `This updates your public Nostr follow list. ${list}${plan.skipped.map((r) => ` ${skippedRelay(r)}`).join('')}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
         onConfirm: () => { app.followIsExplained(); void run(plan, who); },
       });
     } catch (e) {

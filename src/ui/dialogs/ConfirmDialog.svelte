@@ -8,7 +8,7 @@
 <Frame title={dialog.title}>
   <p class="muted">{dialog.body}</p>
   <div class="row">
-    <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
+    <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>{dialog.dismissLabel ?? 'Cancel'}</button>
     <button class="btn" class:danger={dialog.danger} data-focusable onclick={() => app.router.closeDialog(dialog.onConfirm)}>{dialog.confirmLabel}</button>
   </div>
 </Frame>

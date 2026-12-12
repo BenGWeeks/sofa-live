@@ -7,7 +7,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FOLLOW_EXPLAINED_KEY, resetApp, type LiveApp } from '../src/lib/app.svelte.ts';
+import { consultedKey, FOLLOW_EXPLAINED_KEY, relayUnreachable, resetApp, toleratedKey, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, loadAccounts, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts } from '../src/lib/nostr/account.ts';
 import { switchTo } from '../src/ui/accounts.ts';
 import type { Screen } from '../src/lib/nav/router.svelte.ts';
@@ -18,6 +18,8 @@ import { FakeLocks } from './fake-locks.ts';
 import { FakeReader, followsEvent, liveEvent, NOW, person, profileEvent } from './fixtures.ts';
 
 const host = person(), friend = person(), me = person(), service = person(), other = person();
+/** Three people the relays carry notes from: Follow's clock check. */
+const clockFolk = [person(), person(), person()];
 const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://relay.example.org'] } };
 
 let app: LiveApp;
@@ -41,6 +43,7 @@ async function start({ signedIn = true, list = true } = {}) {
     liveEvent(service, { d: 'c', title: 'Claimed', viewers: 5, host: host.pk, streaming: 'https://tv.example.org/c.m3u8' }),
     profileEvent(host, { name: 'Goat Farmer' }),
     ...(list ? [followsEvent(me, [friend.pk])] : []),
+    ...clockFolk.map((p) => finalizeEvent({ kind: 1, created_at: NOW, tags: [], content: 'hello' }, p.sk)), // the relays' time (the clock check)
   ]);
   app = resetApp({
     reader, storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) },
@@ -122,6 +125,80 @@ describe('the Follow button', () => {
     expect(dialogText()).toContain('Your list: 2 people');
     expect(dialogText()).toContain('This updates your public Nostr follow list.');
     expect(dialogText()).not.toContain('Follow lists on Nostr are public');
+  });
+
+  it('a relay no current list names can’t be reached: “Skip it when it’s down…” is offered (Close or it), asked first, and runs no Follow; the next question names it as skipped', async () => {
+    await start();
+    const X = 'wss://x.example.org/', Y = 'wss://y.example.org/';
+    store.set(consultedKey(me.pk), JSON.stringify([X, Y]));
+    const real = reader.query.bind(reader);
+    const asked: string[] = [];
+    reader.query = async (relays, filters, options) => {
+      asked.push(...relays);
+      if (relays.includes(X)) throw new Error('No relay answered');
+      return real(relays, filters, options);
+    };
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Couldn’t reach x.example.org'));
+    expect(dialogText()).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it can’t be reached or read.');
+    expect(buttonNamed('Close')).toBeTruthy();
+    expect(buttonNamed('Cancel')).toBeNull();
+    click(buttonNamed('Skip when down…'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached or read?'));
+    expect(dialogText()).toContain('It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s unavailable.');
+    expect(buttonNamed('Skip when down')!.classList.contains('danger')).toBe(true);
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel'); // Cancel focused
+    expect(store.get(toleratedKey(me.pk))).toBeUndefined(); // nothing yet
+    click(buttonNamed('Skip when down'));
+    await vi.waitFor(() => expect(toasts()).toContain('x.example.org will be skipped when it can’t be reached or read. Press Follow again.'));
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([X]);
+    expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X); // still checked
+    expect(signed).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    asked.length = 0;
+    await ask('Follow Goat Farmer?');
+    expect(asked).toContain(X); // still asked
+    expect(dialogText()).toContain('Skipped x.example.org: it couldn’t be reached and you chose to skip it.');
+  });
+
+  it('Settings: relays that may be skipped when down (asked first, checked again when confirmed), and relays skipped when down (Check again); each list only when it has some', async () => {
+    await start();
+    const X = 'wss://x.example.org/';
+    click($('settings'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Signed in as'));
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(document.body.textContent).not.toContain('Relays skipped when down');
+    store.set(consultedKey(me.pk), JSON.stringify([X, 'wss://relay.example.org/']));
+    app.router.back(); flushSync(); click($('settings'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Relays checked for your follow list'));
+    expect($('skip:wss://relay.example.org/')).toBeNull(); // configured: never offered
+    click($(`skip:${X}`));
+    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached or read?'));
+    click(buttonNamed('Skip when down'));
+    await vi.waitFor(() => expect($(`always-wait:${X}`)).toBeTruthy());
+    expect(document.body.textContent).toContain('Relays skipped when down');
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([X]);
+    click($(`always-wait:${X}`));
+    await vi.waitFor(() => expect($(`skip:${X}`)).toBeTruthy());
+    expect(toasts()).toContain('Follow will wait for x.example.org every time');
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([]);
+    expect(document.body.textContent).not.toContain('Relays skipped when down');
+    expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X);
+  });
+
+  it('a configured relay can’t be reached: said, and no Stop checking (it must be fixed where it is set)', async () => {
+    await start();
+    const real = reader.query.bind(reader);
+    reader.query = async (relays, filters, options) => {
+      if (relays.includes('wss://relay.example.org/') && filters.some((f) => f.kinds?.includes(3) || f.kinds?.includes(10002))) throw new Error('No relay answered');
+      return real(relays, filters, options);
+    };
+    await openPlayer(`${host.pk}:a`);
+    click($('follow'));
+    await vi.waitFor(() => expect(toasts()).toContain(relayUnreachable('wss://relay.example.org/')));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('Cancel changes nothing, and asks nothing of the phone', async () => {

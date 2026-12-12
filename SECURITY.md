@@ -99,9 +99,27 @@ the app's connection in your signer app), then tell us.
   list unchanged; else nothing more is sent. Storage that can't be read refuses the change. K, and the
   newest relay list seen for you, stay in this TV's storage after sign-out: they are public data (no key
   or secret), kept so a later sign-in never builds on an older list. A write relay this TV won't use (not
-  public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. The
-  TV's own clock is trusted, once something from someone else dated within its last hour has been
-  seen (else the relays are asked for one): a new list is never dated more than 10 minutes past it.
+  public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. A new
+  follow list is dated by the relays' time, not this TV's clock: the median date of things from at least three
+  other people, each within 10 minutes of this TV's clock (else refused). It is never dated past that,
+  except one second after a list dated later; anything more than 10 minutes past it is refused, checked
+  again just before sending (then never later than it, or one second after the list replaced). Every
+  relay read (configured, the signer's, every relay asked for the account before (a set that never
+  shrinks), every relay K's saved relay list names, and every relay any relay list seen names, whatever
+  its marker; at most 100 not chosen to be skipped, counted before any is asked; the set only grows
+  while a change is under way, and is checked again right before each relay is sent the change, with
+  every skip it made (still chosen, still in no current list); a skip the question didn't name refuses
+  the change; an earlier version's Stop record is turned back into relays asked; none is skipped,
+  except one the person chose to skip when down (confirmed under the follow lock, offered only for an
+  unreachable or log-in relay no current list, configuration or signer names, and ended for good,
+  by the one check every use (and every write) of it goes through, before any refusal, the moment the
+  configuration or a stored account's signer relays change (every account with a skip), and however a
+  read, question or change ends (busy too) (a question's skips checked again after its clock check), "names"
+  meaning any `r` entry at that normal address, whatever its marker or host, once configuration, the signer,
+  the newest relay list, or any relay list of theirs sorting after the one kept when it was chosen names it), and only if it never connects in that read or wants a log-in, and still
+  no current list, configuration or signer names it) must answer both reads in full, at the one normal address it is then
+  sent to; one that doesn't is asked once more, then the change is refused, naming it. Anything a
+  relay sent that couldn't be read, on any attempt (their list with a bad signature too), refuses it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is
