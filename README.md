@@ -169,7 +169,7 @@ The steps:
      address) is skipped on its own; the rest of that list still counts, however many it names
      (up to 100 relays asked in all, by one change, counted before any is asked: more, and
      nothing is changed: "More than 100 relays would need checking, so nothing was changed. In
-     Settings, choose to skip ones you no longer use when they're down"; relays you chose to
+     Settings, mark ones you no longer use as skipped when down"; relays you chose to
      skip when down are still asked, but not counted). Where the list is *sent* is
      stricter (step 2 and step 8).
 
@@ -178,29 +178,38 @@ The steps:
    asked for your relay list is asked for your follow list too, even if a newer relay list no
    longer names it. None is ever skipped on its own.
 
-   **Skip it when it's down, by choice.** When a change is refused because a relay couldn't be
-   reached, didn't answer, or wants a log-in, and that relay isn't configured, your signer's, or
-   named by the newest relay list seen, the refusal says so ("Couldn't reach <relay>",
-   "<relay> didn't answer" or "<relay> wants a log-in": "Nothing was changed. It isn't in your
-   current relay list, so you can try again later or skip it when it's down.") with **Close**
-   and **Skip it when it's down…**. That asks first: "Skip <relay> when it can't be reached?
-   It's not in your current relay list. If your newest follow list is only there, people on it
-   could be dropped the next time you follow or unfollow here while it's down." On OK it is
-   checked again, under your account's follow lock: the same account still signed in, the relay
-   still not configured, your signer's or in the newest relay list this TV keeps, and no change
-   of yours under way ("A change to your follow list is in progress. Try again when it's
-   done"). If any of that changed, nothing is. Otherwise the relay is added to the relays
-   skipped when down (`sofa-live:follow-relays-tolerated:<pubkey>`); nothing else changes, and
-   no Follow runs. Such a relay is **still asked every time**. It is skipped only if, in that
-   read, it never connects (for either question, on any attempt) or wants a log-in, and at
-   that moment it isn't configured, your signer's, or named by the newest relay list seen in
-   that read. Then the question says so ("Skipped <relay>: it's down and you chose to skip
-   it."). If it connects, it must answer both questions in full, as any relay must. A relay
-   that is configured, your signer's or in your current relay list is never offered: fix it
-   there. **Settings** lists, when there are any, the older relays checked for your follow list
-   (Skip it when it's down…) and the relays skipped when down (Check again, which makes Follow
-   wait for it every time again). The relays a change asks are checked once more just before
-   sending: one another read added meanwhile, and the change isn't sent ("relays changed").
+   **Skip when down, by choice.** When a change is refused because a relay couldn't be reached
+   or wants a log-in, and that relay isn't configured, your signer's, or named by the newest
+   relay list seen, the refusal says so ("Couldn't reach <relay>" or "<relay> wants a log-in":
+   "Nothing was changed. It isn't in your current relay list, so you can try again later or
+   skip it when it's down.") with **Close** and **Skip when down…**. A relay that connects but
+   doesn't answer isn't offered: skipping wouldn't help, so the refusal is a plain message. That
+   asks first: "Skip <relay> when it can't be reached or read? It's not in your current relay
+   list. If your newest follow list is only there, people on it could be dropped the next time
+   you follow or unfollow here while it's unavailable." On **Skip when down** it is checked
+   again, under your account's follow lock: the same account still signed in, the relay still
+   not configured, your signer's or in the newest relay list this TV keeps, and no change of
+   yours under way ("A change to your follow list is in progress. Try again when it's done").
+   If any of that changed, nothing is. Otherwise the relay is added to the relays skipped when
+   down (`sofa-live:follow-relays-tolerated:<pubkey>`); nothing else changes, and no Follow
+   runs. Such a relay is **still asked every time**. It is skipped only if, in that read, it
+   never connects (for either question, on any attempt) or wants a log-in, and at that moment
+   it isn't configured, your signer's, or named by the newest relay list seen in that read.
+   Then the question says so ("Skipped <relay>: it couldn't be reached and you chose to skip
+   it", or "...: it wants a log-in and you chose to skip it"). If it connects, it must answer
+   both questions in full, as any relay must. A relay that is configured, your signer's or in
+   your current relay list is never offered: fix it there. If a read finds a relay skipped when
+   down configured, your signer's or named by the newest relay list again, it is no longer
+   skipped, for good. **Settings** lists, when there are any, the older relays checked for your
+   follow list (Skip when down…) and the relays skipped when down (**Always wait for it**, also
+   under the follow lock, only when no change is under way: "Follow will wait for <relay> every
+   time"). A read after the question that skips a relay the question didn't name isn't sent
+   ("relays changed"), so the next question names it. Right before each relay is sent the
+   change, the last read must still have asked every relay checked for you (another read may
+   have added one), and each relay it skipped must still be skipped when down and in no current
+   list; otherwise nothing more is sent ("relays changed"). A Stop record kept by an earlier
+   version (`sofa-live:follow-relays-stopped:<pubkey>`) is read once: its relays are checked
+   again, and it is deleted.
 
    Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
    `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,

@@ -579,10 +579,10 @@ describe('Follow and Unfollow', () => {
     expect(e).toBeInstanceOf(RelayRefused);
     expect([e.message, e.relay, e.pubkey, e.stoppable]).toEqual([relayUnreachable(X), `${X}/`, me.pk, true]);
     expect(t.sent).toHaveLength(0);
-    // Reached, but no EOSE: refused too, and may be stopped.
+    // Reached, but no EOSE: refused too, and skipping it isn't offered (it would not help: it connects).
     t.relays.outbox.set(X, 'no-eose');
     e = await refusal();
-    expect([e.message, e.stoppable]).toEqual([relaySilent(X), true]);
+    expect([e.message, e.stoppable]).toEqual([relaySilent(X), false]);
     // In the newest relay list (even as read): never offered.
     t.relays.outbox.set(X, 'down');
     t.relays.allOutbox([relayList([['r', W], ['r', X, 'read']], NOW - 50)]);
@@ -614,8 +614,8 @@ describe('Follow and Unfollow', () => {
     t.relays.outboxAsked = [];
     const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
     expect(t.relays.outboxAsked).toContain(X); // still asked
-    expect(plan.skipped).toEqual([`${X}/`]);
-    expect(skippedRelay(plan.skipped[0]!)).toBe('Skipped x.example.org: it’s down and you chose to skip it.');
+    expect(plan.skipped).toEqual([{ relay: `${X}/`, why: 'unreachable' }]);
+    expect(skippedRelay(plan.skipped[0]!)).toBe('Skipped x.example.org: it couldn’t be reached and you chose to skip it.');
     expect(await t.app.commitFollow(plan)).toBe('followed');
     // Up, but stalls (connects, no EOSE): refused, naming it.
     t.relays.outbox.set(X, []); t.relays.by.set(X, 'no-eose');
@@ -854,7 +854,9 @@ describe('Follow and Unfollow', () => {
     expect([(e as RelayRefused).message, (e as RelayRefused).why, (e as RelayRefused).stoppable]).toEqual([writeRelayAuth(X), 'auth', true]);
     expect(await t.app.skipRelayWhenDown(t.app.pairing, X)).toBe(true);
     t.relays.by.set(X, { closed: 'auth-required: members only' });
-    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(plan.skipped.map(skippedRelay)).toEqual(['Skipped x.example.org: it wants a log-in and you chose to skip it.']);
+    expect(await t.app.commitFollow(plan)).toBe('followed');
   });
 
   it('skip when down only adds to its own list (storage refusing it: nothing changed); Check again restores the strict rule; Settings lists only relays that may be skipped', async () => {
@@ -876,7 +878,7 @@ describe('Follow and Unfollow', () => {
     expect(t.app.followRelays).toEqual({ skippable: [], skipped: [`${X}/`] });
     t.relays.by.set(X, 'down'); t.relays.outbox.set(X, 'down');
     expect(await change(t, D.pk, 'follow')).toBe('followed'); // skipped
-    expect(t.app.checkRelayAgain(me.pk, X)).toBe(true);
+    expect(await t.app.alwaysWaitFor(t.app.pairing, X)).toBe(true);
     expect(t.app.followRelays).toEqual({ skippable: [`${X}/`], skipped: [] });
     await expect(change(t, D.pk, 'unfollow')).rejects.toThrow(relayUnreachable(X)); // strict again
   });
@@ -894,18 +896,134 @@ describe('Follow and Unfollow', () => {
     expect(t.relays.outboxAsked).toContain('wss://k0.example.org'); // still asked
   });
 
-  it('a stopped list kept by an earlier version (any form) is ignored: Follow works', async () => {
-    for (const old of ['[]', '["wss://x.example.org/"]', '{"wss://x.example.org/":1}', '{bad']) {
+  it('an earlier version’s Stop record (a list or a map): its relays are checked again, and it goes; X up with [A, B]: asked, and B kept; unreadable: just gone', async () => {
+    const X = 'wss://x.example.org';
+    for (const old of [`["${X}/"]`, `{"${X}/":1799999700}`]) {
+      const t = tv();
+      t.store.set(`sofa-live:follow-relays-stopped:${me.pk}`, old);
+      t.store.set(consultedKey(me.pk), JSON.stringify(R.map((r) => normalizeURL(r)))); // X was taken out by that Stop
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.relays.outbox.set(X, []); t.relays.by.set(X, [follows([A, B], NOW - 100)]);
+      expect(await change(t, D.pk, 'follow')).toBe('followed');
+      expect(t.relays.asked).toContain(X);
+      expect(pks(t.sent[0]!.event.tags)).toEqual([A.pk, B.pk, D.pk]);
+      expect(t.store.has(`sofa-live:follow-relays-stopped:${me.pk}`)).toBe(false);
+    }
+    for (const old of ['[]', '{bad', '7']) {
       const t = tv();
       t.store.set(`sofa-live:follow-relays-stopped:${me.pk}`, old);
       await t.app.start();
       t.relays.all([follows([A], NOW - 500)]);
       expect(await change(t, C.pk, 'follow')).toBe('followed');
+      expect(t.store.has(`sofa-live:follow-relays-stopped:${me.pk}`)).toBe(false);
+    }
+  });
+
+  it('before each send: a relay added to those checked (another read, as the sockets open), or a skipped relay no longer skipped: nothing sent (relays changed)', async () => {
+    const X = 'wss://x.example.org', Y = 'wss://y.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.publish = async (_e, to, options) => {
+      t.store.set(consultedKey(me.pk), JSON.stringify([...JSON.parse(t.store.get(consultedKey(me.pk))!), `${X}/`]));
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
+    // Y skipped when down (and down); as it sends, Y is to be waited for again.
+    const u = tv();
+    await u.app.start();
+    u.relays.all([follows([A], NOW - 500)]);
+    u.store.set(consultedKey(me.pk), JSON.stringify([`${Y}/`]));
+    u.store.set(toleratedKey(me.pk), JSON.stringify([`${Y}/`]));
+    u.relays.by.set(Y, 'down'); u.relays.outbox.set(Y, 'down');
+    u.publish = async (_e, to, options) => {
+      u.store.set(toleratedKey(me.pk), JSON.stringify([])); // (as another window's Always wait for it would)
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(u, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
+    // Y still skipped when down, but configured on this TV as it sends: it must answer now.
+    const v = tv();
+    await v.app.start();
+    v.relays.all([follows([A], NOW - 500)]);
+    v.store.set(consultedKey(me.pk), JSON.stringify([`${Y}/`]));
+    v.store.set(toleratedKey(me.pk), JSON.stringify([`${Y}/`]));
+    v.relays.by.set(Y, 'down'); v.relays.outbox.set(Y, 'down');
+    v.publish = async (_e, to, options) => {
+      v.app.config = { ...v.app.config!, relays: [...R, Y] };
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(v, C.pk, 'follow')).rejects.toThrow(RELAYS_CHANGED);
+  });
+
+  it('Always wait for it, or skipping, during a change: refused (in progress), nothing changed', async () => {
+    const X = 'wss://x.example.org';
+    let during: Promise<boolean> | null = null;
+    const t = tv({ phone: async (tpl) => { during ??= t.app.alwaysWaitFor(t.app.pairing, X); await during; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.by.set(X, 'down'); t.relays.outbox.set(X, 'down');
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(await during).toBe(false);
+    expect(t.app.toasts.map((x) => x.text)).toContain(FOLLOW_IN_PROGRESS);
+    expect(JSON.parse(t.store.get(toleratedKey(me.pk))!)).toEqual([`${X}/`]);
+  });
+
+  it('a relay skipped when down that is relisted (named by the newest relay list) is no longer skipped, for good', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.allOutbox([relayList([['r', W], ['r', X]], NOW - 100)]);
+    t.relays.outbox.set(X, []); t.relays.by.set(X, [follows([A], NOW - 500)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(JSON.parse(t.store.get(toleratedKey(me.pk))!)).toEqual([]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(X)); // strict again
+  });
+
+  it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
+    const X = 'wss://x.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []); t.relays.by.set(X, [follows([A], NOW - 500)]);
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(plan.skipped).toEqual([]);
+    t.relays.by.set(X, 'down'); t.relays.outbox.set(X, 'down');
+    await expect(t.app.commitFollow(plan)).rejects.toThrow(RELAYS_CHANGED);
+    expect(t.sent).toHaveLength(0);
+    const again = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(again.skipped).toEqual([{ relay: `${X}/`, why: 'unreachable' }]);
+    expect(await t.app.commitFollow(again)).toBe('followed');
+    // Skipped only by the read before signing (up again after), or only by the read after it: refused too.
+    for (const downFirst of [true, false]) {
+      const u = tv({ phone: async (tpl) => {
+        const to = downFirst ? [follows([A], NOW - 500)] : 'down';
+        u.relays.by.set(X, to); u.relays.outbox.set(X, downFirst ? [] : 'down');
+        return finalizeEvent(structuredClone(tpl), me.sk);
+      } });
+      await u.app.start();
+      u.relays.all([follows([A], NOW - 500)]);
+      u.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+      u.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+      u.relays.outbox.set(X, []); u.relays.by.set(X, [follows([A], NOW - 500)]);
+      const p = await u.app.prepareFollow(C.pk, 'follow', u.app.pairing);
+      if (downFirst) { u.relays.by.set(X, 'down'); u.relays.outbox.set(X, 'down'); }
+      await expect(u.app.commitFollow(p)).rejects.toThrow(RELAYS_CHANGED);
+      expect(u.sent).toHaveLength(0);
     }
   });
 
   it('more than 100 relays to check: the refusal says so and points to Settings', () => {
-    expect(TOO_MANY_NAMED_RELAYS).toBe('More than 100 relays would need checking, so nothing was changed. In Settings, choose to skip ones you no longer use when they’re down');
+    expect(TOO_MANY_NAMED_RELAYS).toBe('More than 100 relays would need checking, so nothing was changed. In Settings, mark ones you no longer use as skipped when down');
   });
 
   it('a relay asked before must answer again: X answered its relay list but the read stopped on another relay; X offline next time: refused, never skipped', async () => {

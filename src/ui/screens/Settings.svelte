@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
-  import { app, SAVE_FAILED, sayHowApprovalWent, shortRelay, SKIP_CONFIRM_BODY, SKIP_LABEL, skipConfirmTitle } from '../../lib/app.svelte.ts';
+  import { app, SAVE_FAILED, sayHowApprovalWent, shortRelay, ALWAYS_WAIT_LABEL, alwaysWaiting, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, skipConfirmTitle } from '../../lib/app.svelte.ts';
   import { askSignOut } from '../accounts.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
@@ -31,14 +31,15 @@
   function skipWhenDown(relay: string) {
     const pairing = app.pairing;
     app.router.openDialog({
-      kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: 'Skip when down', danger: true, pairing,
+      kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true, pairing,
       onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(`${shortRelay(relay)} will be skipped when it’s down`); }); },
     });
   }
 
-  function checkAgain(relay: string) {
-    if (app.checkRelayAgain(pubkey, relay)) app.toast(`Checking ${shortRelay(relay)} again`); else app.toast(SAVE_FAILED, 'error');
+  function alwaysWait(relay: string) {
+    void app.alwaysWaitFor(app.pairing, relay).then((done) => { if (done) app.toast(alwaysWaiting(relay)); });
   }
+
 
   function allowPosting() {
     if (!POSTS) return;
@@ -92,7 +93,7 @@
       <div class="item">
         <div>
           <h3>Relays checked for your follow list</h3>
-          <p class="muted small">Before each Follow or Unfollow, Sofa Live also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can choose to skip any that have gone away when they can’t be reached.</p>
+          <p class="muted small">Before each Follow or Unfollow, Sofa Live also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can let Follow skip one when it can’t be reached.</p>
           {#each followRelays.skippable as relay (relay)}
             <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`skip:${relay}`} onclick={() => skipWhenDown(relay)}>{SKIP_LABEL}</button></div>
           {/each}
@@ -103,9 +104,9 @@
       <div class="item">
         <div>
           <h3>Relays skipped when down</h3>
-          <p class="muted small">Still checked when they can be reached. Check one again to have Follow wait for it every time.</p>
+          <p class="muted small">Still checked when they can be reached. Choose Always wait for it to have Follow wait for one every time.</p>
           {#each followRelays.skipped as relay (relay)}
-            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`check-again:${relay}`} onclick={() => checkAgain(relay)}>Check again</button></div>
+            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`always-wait:${relay}`} onclick={() => alwaysWait(relay)}>{ALWAYS_WAIT_LABEL}</button></div>
           {/each}
         </div>
       </div>

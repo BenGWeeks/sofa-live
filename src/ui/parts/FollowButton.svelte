@@ -12,7 +12,7 @@
    * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
-  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, SKIP_CONFIRM_BODY, SKIP_LABEL, SKIP_OFFER_BODY, skipConfirmTitle, skipOfferTitle, skippedRelay, skipping } from '../../lib/app.svelte.ts';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, SKIP_OFFER_BODY, skipConfirmTitle, skipOfferTitle, skippedRelay, skipping } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -42,14 +42,14 @@
 
   /**
    * A relay no current list names couldn't be reached, didn't answer, or wants a log-in: say so,
-   * and offer to skip it when it's down (asked first). Nothing else changes; no Follow runs.
+   * and offer to skip it when down (asked first). Nothing else changes; no Follow runs.
    */
   function offerToSkip(e: RelayRefused, pairing: string | null) {
     const { relay } = e;
     app.router.openDialog({
       kind: 'confirm', title: skipOfferTitle(e), body: SKIP_OFFER_BODY, confirmLabel: SKIP_LABEL, dismissLabel: 'Close', pairing,
       onConfirm: () => app.router.openDialog({
-        kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: 'Skip when down', danger: true, pairing,
+        kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true, pairing,
         onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(skipping(relay)); }); },
       }),
     });

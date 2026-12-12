@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, SKIP_CONFIRM_LABEL, ALWAYS_WAIT_LABEL, alwaysWaiting, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, type Skipped, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -810,11 +810,15 @@ export class LiveApp {
     return false;
   }
 
-  /** Check a relay skipped when down every time again (Settings): false if storage won't keep it. */
-  checkRelayAgain(pubkey: string, relay: string): boolean {
-    const done = this.#follow.checkAgain(pubkey, relay);
+  /** Always wait for a relay skipped when down (Settings), checked again now (FollowEditor.alwaysWait). Says what went wrong; true if done. */
+  async alwaysWaitFor(pairing: string | null, relay: string): Promise<boolean> {
+    const how = await this.#follow.alwaysWait(pairing, relay);
     this.#relaysRev++;
-    return done;
+    if (how === 'waiting') return true;
+    if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
+    else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
+    else this.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
+    return false;
   }
 
   #relaysRev = $state(0);

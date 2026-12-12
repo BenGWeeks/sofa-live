@@ -144,9 +144,9 @@ describe('the Follow button', () => {
     expect(dialogText()).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it’s down.');
     expect(buttonNamed('Close')).toBeTruthy();
     expect(buttonNamed('Cancel')).toBeNull();
-    click(buttonNamed('Skip it when it’s down…'));
-    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached?'));
-    expect(dialogText()).toContain('It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s down.');
+    click(buttonNamed('Skip when down…'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached or read?'));
+    expect(dialogText()).toContain('It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s unavailable.');
     expect(buttonNamed('Skip when down')!.classList.contains('danger')).toBe(true);
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel'); // Cancel focused
     expect(store.get(toleratedKey(me.pk))).toBeUndefined(); // nothing yet
@@ -159,7 +159,7 @@ describe('the Follow button', () => {
     asked.length = 0;
     await ask('Follow Goat Farmer?');
     expect(asked).toContain(X); // still asked
-    expect(dialogText()).toContain('Skipped x.example.org: it’s down and you chose to skip it.');
+    expect(dialogText()).toContain('Skipped x.example.org: it couldn’t be reached and you chose to skip it.');
   });
 
   it('Settings: relays that may be skipped when down (asked first, checked again when confirmed), and relays skipped when down (Check again); each list only when it has some', async () => {
@@ -174,14 +174,15 @@ describe('the Follow button', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('Relays checked for your follow list'));
     expect($('skip:wss://relay.example.org/')).toBeNull(); // configured: never offered
     click($(`skip:${X}`));
-    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached?'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Skip x.example.org when it can’t be reached or read?'));
     click(buttonNamed('Skip when down'));
-    await vi.waitFor(() => expect($(`check-again:${X}`)).toBeTruthy());
+    await vi.waitFor(() => expect($(`always-wait:${X}`)).toBeTruthy());
     expect(document.body.textContent).toContain('Relays skipped when down');
     expect(document.body.textContent).not.toContain('Relays checked for your follow list');
     expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([X]);
-    click($(`check-again:${X}`));
+    click($(`always-wait:${X}`));
     await vi.waitFor(() => expect($(`skip:${X}`)).toBeTruthy());
+    expect(toasts()).toContain('Follow will wait for x.example.org every time');
     expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([]);
     expect(document.body.textContent).not.toContain('Relays skipped when down');
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X);

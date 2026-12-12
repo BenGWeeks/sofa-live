@@ -107,9 +107,12 @@ the app's connection in your signer app), then tell us.
   relay read (configured, the signer's, every relay asked for the account before (a set that never
   shrinks), every relay K's saved relay list names, and every relay any relay list seen names, whatever
   its marker; at most 100 not chosen to be skipped, counted before any is asked; the set only grows
-  while a change is under way, and is checked once more before sending; none is skipped, except one
-  the person chose to skip when down (confirmed under the follow lock, offered only for a relay no
-  current list, configuration or signer names), and only if it never connects in that read and still
+  while a change is under way, and is checked again right before each relay is sent the change, with
+  every skip it made (still chosen, still in no current list); a skip the question didn't name refuses
+  the change; an earlier version's Stop record is turned back into relays asked; none is skipped,
+  except one the person chose to skip when down (confirmed under the follow lock, offered only for an
+  unreachable or log-in relay no current list, configuration or signer names, and dropped for good
+  once one names it again), and only if it never connects in that read or wants a log-in, and still
   no current list, configuration or signer names it) must answer both reads in full, at the one normal address it is then
   sent to; one that doesn't is asked once more, then the change is refused, naming it. Anything a
   relay sent that couldn't be read, on any attempt (their list with a bad signature too), refuses it.
