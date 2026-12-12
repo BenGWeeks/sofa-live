@@ -31,7 +31,7 @@
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { normalizeURL } from 'nostr-tools/utils';
 import {
-  adoptKnown, changedTags, coversRelays, isNewerList, MAX_CHAIN, namedRelays, waiting, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
+  adoptKnown, changedTags, coversRelays, isNewerList, listedRelays, MAX_CHAIN, namedRelays, waiting, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
   settleKnown, StorageUnsure, unconfirmed, uniqueRelays, writeRelays, type FollowAction, type Known,
 } from './live/follow-edit.ts';
 import { followFilter } from './live/follows.ts';
@@ -449,7 +449,7 @@ export class FollowEditor {
     this.#migrateStopped(pk);
     const signer = account.session.bunker.relays;
     const lists: Event[] = []; // every relay list this read was sent (theirs or not: #skipsNow checks)
-    const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(rk?.list ?? null)));
+    const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, listedRelays(rk?.list ?? null)));
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
     let writes: string[] = [];
@@ -569,9 +569,9 @@ export class FollowEditor {
     if (!skips.size) return skips;
     let k: Known | null;
     try { k = this.known(RELAY_LIST_KIND, pubkey); } catch { throw new FollowRefused(NO_STORAGE); }
-    const listed = new Set(uniqueRelays(this.#host.relays(), signer, namedRelays(k?.list ?? null)));
+    const listed = new Set(uniqueRelays(this.#host.relays(), signer, listedRelays(k?.list ?? null)));
     const seen = lists.filter((e) => e.kind === RELAY_LIST_KIND && e.pubkey === pubkey && this.#host.verify(e));
-    const ended = [...skips].filter(([r, basis]) => listed.has(r) || seen.some((e) => (!basis || isNewerList(e, basis)) && namedRelays(e).includes(r)));
+    const ended = [...skips].filter(([r, basis]) => listed.has(r) || seen.some((e) => (!basis || isNewerList(e, basis)) && listedRelays(e).includes(r)));
     if (ended.length) {
       for (const [r] of ended) skips.delete(r);
       this.#putSkips(pubkey, skips);
@@ -632,7 +632,7 @@ export class FollowEditor {
       try {
         const skips = this.#skipsNow(pk, account.session.bunker.relays); // those that still hold, as now
         const k = this.known(RELAY_LIST_KIND, pk);
-        const listed = uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(k?.list ?? null));
+        const listed = uniqueRelays(this.#host.relays(), account.session.bunker.relays, listedRelays(k?.list ?? null));
         if (listed.includes(r)) return 'listed';
         skips.set(r, k ? { created_at: k.list.created_at, id: k.list.id } : null);
         this.#putSkips(pk, skips);
@@ -670,7 +670,7 @@ export class FollowEditor {
    */
   relaysChecked(pubkey: string, signerRelays: string[]): { skippable: string[]; skipped: string[] } | null {
     try {
-      const listed = new Set(uniqueRelays(this.#host.relays(), signerRelays, namedRelays(this.known(RELAY_LIST_KIND, pubkey)?.list ?? null)));
+      const listed = new Set(uniqueRelays(this.#host.relays(), signerRelays, listedRelays(this.known(RELAY_LIST_KIND, pubkey)?.list ?? null)));
       // This read may end skips that no longer hold (and keep that): every check of one does.
       const tolerated = this.#skipsNow(pubkey, signerRelays);
       return { skippable: this.#kept(consultedKey(pubkey)).filter((r) => !listed.has(r) && !tolerated.has(r)), skipped: [...tolerated.keys()] };
@@ -693,8 +693,14 @@ export class FollowEditor {
       const tags = changedTags(base, pubkey, action);
       // Dated by the relays' time (never this TV's clock alone), as it will be when confirmed.
       if (tags) { this.#template(base, tags, account.pubkey, await this.#witness(account.pubkey, stop.signal)); this.#notTooMany(known); }
+      // The skips the question will name, as they stand now (the clock check takes time).
+      const skips = this.#skipsNow(account.pubkey, account.session.bunker.relays);
+      if (!skipped.every((x) => skips.has(x.relay))) throw new FollowRefused(RELAYS_CHANGED);
       return { pubkey, action, pairing, base, tags, resend: !tags && resendable(known, pubkey), count: followCount(base), readFrom, skipped };
-    } finally { stop.done(); }
+    } finally {
+      stop.done();
+      this.#endStaleSkips(account); // however it ends
+    }
   }
 
   /** A new change on K: refused if MAX_CHAIN of this TV's changes are already waiting for a relay to confirm them. */

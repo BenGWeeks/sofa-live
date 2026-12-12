@@ -1229,6 +1229,66 @@ describe('Follow and Unfollow', () => {
     expect(skippedNow(z)).toEqual([`${Z}/`]);
   });
 
+  it('a relay list naming a skipped relay on a local host (read or write marker) ends the skip, though such a host is never used to find lists', async () => {
+    const L = 'wss://relay.lan', W = 'wss://w.example.org';
+    for (const marker of ['read', 'write']) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${L}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify([{ relay: `${L}/`, after: { created_at: NOW - 300, id: 'f'.repeat(64) } }]));
+      t.relays.allOutbox([relayList([['r', W], ['r', L, marker]], NOW - 100)]); t.relays.outbox.set(L, 'down'); t.relays.by.set(L, 'down');
+      const e = await change(t, C.pk, 'follow').then(() => null, (x: unknown) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect(skippedNow(t)).toEqual([]);
+      if (marker === 'read') {
+        // In the current list: not offered, not in Settings, can't be chosen.
+        expect([(e as RelayRefused).message, (e as RelayRefused).stoppable]).toEqual([relayUnreachable(L), false]);
+        expect(t.app.followRelays?.skippable).not.toContain(`${L}/`);
+        expect(await t.app.skipRelayWhenDown(t.app.pairing, L)).toBe(false);
+        expect(skippedNow(t)).toEqual([]);
+      }
+      t.relays.allOutbox([relayList([['r', W]], NOW - 50)]); t.relays.outbox.set(L, 'down');
+      await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(L));
+    }
+    // Named only by the newest list, which is the skip's own basis (so not after it); and only by a
+    // list after the basis that isn't the newest: each ends it.
+    const Ln = relayList([['r', W], ['r', L, 'read']], NOW - 100);
+    const L3 = relayList([['r', W], ['r', L, 'read']], NOW - 100), L4 = relayList([['r', W]], NOW - 50);
+    for (const [after, lists] of [[{ created_at: Ln.created_at, id: Ln.id }, { all: Ln, first: Ln }], [{ created_at: NOW - 300, id: 'f'.repeat(64) }, { all: L4, first: L3 }]] as const) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${L}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify([{ relay: `${L}/`, after }]));
+      t.relays.allOutbox([lists.all]); t.relays.outbox.set(R[0]!, [lists.all, lists.first]); t.relays.outbox.set(L, 'down'); t.relays.by.set(L, 'down');
+      await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(L));
+      expect(skippedNow(t)).toEqual([]);
+    }
+  });
+
+  it('X configured during the question’s clock check: not asked (relays changed), and no longer skipped; the same if that check is refused or stopped', async () => {
+    const X = 'wss://x.example.org';
+    for (const how of ['returns', 'refused', 'stopped'] as const) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+      t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+      const stop = new AbortController();
+      Object.defineProperty(t.relays, 'notes', { configurable: true, get: () => {
+        t.app.config = { ...t.app.config!, relays: [...R, X] };
+        if (how === 'stopped') stop.abort();
+        return how === 'refused' ? [] : witnesses();
+      } });
+      const pending = t.app.prepareFollow(C.pk, 'follow', t.app.pairing, stop.signal);
+      if (how === 'returns') await expect(pending).rejects.toThrow(RELAYS_CHANGED);
+      else await expect(pending).rejects.toThrow();
+      expect(skippedNow(t)).toEqual([]);
+    }
+  });
+
   it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
     const X = 'wss://x.example.org';
     const t = tv();

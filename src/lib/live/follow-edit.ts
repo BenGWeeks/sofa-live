@@ -124,6 +124,21 @@ export function namedRelays(list: Pick<Event, 'tags'> | null): string[] {
   return [...out];
 }
 
+/**
+ * Every relay a signed relay list names, whatever its marker or host (a local name or IP address
+ * too), in normal form: for whether a relay is in the person's current list (skipping it when down
+ * ends; it can't be chosen), never for where to connect (namedRelays). Not a URL: left out.
+ */
+export function listedRelays(list: Pick<Event, 'tags'> | null): string[] {
+  const out = new Set<string>();
+  for (const t of list?.tags ?? []) {
+    if (t[0] !== 'r' || typeof t[1] !== 'string') continue;
+    const r = t[1].includes('://') ? t[1].trim() : `wss://${t[1].trim()}`;
+    try { out.add(normalizeURL(r)); } catch { /* not a URL */ }
+  }
+  return [...out];
+}
+
 export interface WriteRelays {
   /** Each relay the list says the person writes to, once. */
   relays: string[];
