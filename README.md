@@ -159,9 +159,12 @@ The steps:
      your lists.
    - **Every relay asked for your lists before**, kept on this TV for each account
      (`sofa-live:follow-relays:<pubkey>`): kept before a relay is asked, so a change that is
-     refused never asks fewer next time. One is let go of only once a change has gone through
-     with it answering both questions in full (or skipped, below), and no current list names
-     it (not the newest relay list, not this TV's or your signer's).
+     refused never asks fewer next time. One is let go of only once a change passes its last
+     check and is sent, having had it answer both questions in full in both reads after the
+     question (or skipped, below), and no current list names it (not the newest relay list, not
+     this TV's or your signer's). Any refusal lets go of none. A relay that connected but didn't
+     finish both questions is also kept as **unfinished**
+     (`sofa-live:follow-relays-pending:<pubkey>`) until it does.
    - **Every relay your relay lists (NIP-65, kind 10002) name**: K's relay list as saved on
      this TV (asked from the start), and every relay list with your signature a relay sends in
      this read, newer or older (their relays asked in turn): where other apps may have put your
@@ -178,7 +181,8 @@ The steps:
    longer names it. One exception: a relay named **only** by older relay lists, or asked
    before and no longer named (not the newest, not K's as saved, not this TV's or your
    signer's), that has **never connected** in this change (for either question, on any
-   attempt, in any of its reads) is skipped, and the question says so ("Skipped <relay>: it
+   attempt, in any of its reads; checked again once both questions are asked) and isn't
+   unfinished from before is skipped, and the question says so ("Skipped <relay>: it
    couldn't be reached and isn't in your current relay list."). One that connected at all, then
    didn't answer in full, stops the change ("didn't answer").
 

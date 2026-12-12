@@ -105,7 +105,8 @@ the app's connection in your signer app), then tell us.
   except one second after a list dated later; anything more than 10 minutes past it is refused, checked
   again just before sending (then never later than it, or one second after the list replaced). Every
   relay read (configured, the signer's, every relay asked for the account before (kept, and let go of
-  only after a change it answered in full, unnamed by any current list), every relay K's saved relay
+  only once a change it answered in full passes its last check, unnamed by any current list; one that
+  connected without finishing is kept as unfinished, and must finish), every relay K's saved relay
   list names, and every relay any relay list seen names, whatever its marker; at most 100, counted
   before any is asked; the set only grows while a change is under way; only a relay named just by
   older lists that never connected in the change is skipped, and said) must answer both reads in full, at the one normal address it is then

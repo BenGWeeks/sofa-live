@@ -15,7 +15,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
-  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, relaySilent, relayUnreachable, relayUnreadable, skippedRelay, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, pendingKey, relaySilent, relayUnreachable, relayUnreadable, skippedRelay, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
@@ -338,7 +338,7 @@ function tv({ account = ME as Account | null, phone, reader, relays: configured 
   const asked: EventTemplate[] = [];
   const sent: { event: Event; relays: string[]; signal?: AbortSignal; mayPublish?: () => boolean }[] = [];
   const t = {
-    publish: (async (_event, to) => ({ ok: [to[0]!], failed: to.slice(1), sent: to })) as Publish,
+    publish: (async (_event, to, options) => (options?.mayPublish && !options.mayPublish() ? { ok: [], failed: to, sent: [] } : { ok: [to[0]!], failed: to.slice(1), sent: to })) as Publish, // asks the guard first, as the pool does
     /** Storage writes to these keys fail (full, or private mode). */
     refuse: (_key: string, _value: string) => false,
     /** Storage reads of these keys fail. */
@@ -647,6 +647,82 @@ describe('Follow and Unfollow', () => {
     expect(kept).not.toContain(`${X}/`);
     expect(kept).toContain(`${Y}/`);
     for (const r of R) expect(kept).toContain(normalizeURL(r));
+  });
+
+  it('a kept relay whose relay list fails but whose follow list answers is reached: refused (both checked again at the end), and still kept', async () => {
+    const X = 'wss://x.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, 'down');
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(relaySilent(X)); // in the read itself
+    // Now unfinished: refused as soon as its relay list fails, before the follow list is asked.
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    expect(t.sent).toHaveLength(0);
+    expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
+  });
+
+  it('refused by the read just before sending (a newer list): no relay is let go of; asked again next time, and what it then holds is kept', async () => {
+    const X = 'wss://x.example.org';
+    let first = true; // the first signing: meanwhile, a newer list elsewhere
+    const t = tv({ phone: async (tpl) => { if (first) { first = false; t.relays.all([follows([A, D], NOW - 50)]); t.relays.by.set(X, [follows([A], NOW - 500)]); } return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CHANGED_MEANWHILE);
+    expect(t.sent).toHaveLength(0);
+    expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
+    t.relays.by.set(X, [follows([A, D, B], NOW - 20)]);
+    t.relays.asked = [];
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(t.relays.asked).toContain(X);
+    expect(pks(t.sent.at(-1)!.event.tags)).toEqual([A.pk, D.pk, B.pk, C.pk]);
+  });
+
+  it('the guard says no as it sends (a newer list seen meanwhile): no relay is let go of', async () => {
+    const X = 'wss://x.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    t.publish = async (_e, to, options) => {
+      t.relays.all([follows([A, D], NOW + 5)]);
+      t.relays.by.set(X, [follows([A, D], NOW + 5)]);
+      await t.app.prepareFollow(B.pk, 'follow', t.app.pairing); // another read takes it into K
+      return options!.mayPublish!() ? { ok: to, failed: [], sent: to } : { ok: [], failed: to, sent: [] };
+    };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CHANGED_MEANWHILE);
+    expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
+  });
+
+  it('a relay that connected but didn’t finish is kept as unfinished: the next press it can’t be reached and is refused, not skipped; once it finishes, it isn’t', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 100)]);
+    t.relays.outbox.set(R[2]!, [relayList([['r', X]], NOW - 300)]); // X: named only by an older list
+    for (const [relayList, followList] of [[[], 'no-eose'], ['no-eose', []]] as const) {
+      t.store.delete(pendingKey(me.pk));
+      t.relays.outbox.set(X, relayList as Answer);
+      t.relays.by.set(X, followList as Answer);
+      await expect(change(t, C.pk, 'follow')).rejects.toThrow(relaySilent(X)); // didn't finish the follow list, or the relay list
+      expect(JSON.parse(t.store.get(pendingKey(me.pk))!)).toContain(`${X}/`);
+      t.relays.outbox.set(X, 'down');
+      t.relays.by.set(X, 'down');
+      await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    }
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing); // finished both: no longer unfinished
+    expect(JSON.parse(t.store.get(pendingKey(me.pk))!)).not.toContain(`${X}/`);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
   });
 
   it('a relay skipped as never reached (named only by older lists) is let go of once the change is through', async () => {
