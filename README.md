@@ -198,10 +198,14 @@ The steps:
    Then the question says so ("Skipped <relay>: it couldn't be reached and you chose to skip
    it", or "...: it wants a log-in and you chose to skip it"). If it connects, it must answer
    both questions in full, as any relay must. A relay that is configured, your signer's or in
-   your current relay list is never offered: fix it there. If a read finds a relay skipped when
-   down configured or your signer's, or a relay list naming it arrives that is the newest seen,
-   it is no longer skipped, for good: at once (when the list arrives, at the start of each read
-   and after each round), so a read that is refused or stopped afterwards can't keep it. **Settings** lists, when there are any, the older relays checked for your
+   your current relay list is never offered: fix it there. Each skip is kept with
+   the newest relay list this TV kept when you chose it. It ends for good, at once, whenever
+   anything checks it (a relay list arriving, each read's start and rounds, the last check of a
+   read, before adopting and before each send, Skip when down, Settings), and before any refusal
+   or answer, if the relay is configured, your signer's, named by the newest relay list kept, or
+   named by any of your relay lists that sorts after the one it was chosen against (by date, then
+   the lower id), whatever order they arrive in. Lists from before then never end it. A skip kept
+   by an earlier build (no list kept with it) ends on any list naming it. **Settings** lists, when there are any, the older relays checked for your
    follow list (Skip when down…) and the relays skipped when down (**Always wait for it**, also
    under the follow lock, only when no change is under way: "Follow will wait for <relay> every
    time"). A read after the question that skips a relay the question didn't name isn't sent

@@ -31,7 +31,7 @@
 import type { Event, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { normalizeURL } from 'nostr-tools/utils';
 import {
-  adoptKnown, changedTags, coversRelays, MAX_CHAIN, namedRelays, waiting, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
+  adoptKnown, changedTags, coversRelays, isNewerList, MAX_CHAIN, namedRelays, waiting, FOLLOW_LIST_KIND, FOLLOW_READ, followCount, followsIn, followListTemplate, fitsPhoneSigning, loadKnown, mayGo, observeKnown, RELAY_LIST_KIND, saveKnown,
   settleKnown, StorageUnsure, unconfirmed, uniqueRelays, writeRelays, type FollowAction, type Known,
 } from './live/follow-edit.ts';
 import { followFilter } from './live/follows.ts';
@@ -115,6 +115,8 @@ export const skipConfirmTitle = (relay: string): string => `Skip ${shortRelay(re
 export const SKIP_CONFIRM_BODY = 'It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s unavailable.';
 export const skipping = (relay: string): string => `${shortRelay(relay)} will be skipped when it can’t be reached or read. Press Follow again.`;
 export const alwaysWaiting = (relay: string): string => `Follow will wait for ${shortRelay(relay)} every time`;
+/** The newest relay list kept when a relay was chosen to be skipped when down. */
+interface Basis { created_at: number; id: string }
 /** A relay skipped in a read: never connected, or wants a log-in. */
 export interface Skipped { relay: string; why: 'unreachable' | 'auth' }
 /** In the Follow question: a relay skipped in this change. */
@@ -257,10 +259,10 @@ export class FollowEditor {
     if (list.some((x) => x.id === e.id)) return;
     this.#unwritten.set(key, [...list, e]);
     this.#flush(kind, pubkey);
-    // The newest relay list naming a relay skipped when down: no longer skipped, at once (a refused
-    // or stopped read can't keep it). If storage won't, the read's own check after each round refuses.
+    // A relay list after the one a skip was chosen against, naming that relay: no longer skipped,
+    // at once (a refused or stopped read can't keep it). If storage won't, the read's own checks refuse.
     if (kind === RELAY_LIST_KIND) {
-      try { if (this.known(kind, pubkey)?.list.id === e.id) this.#relisted(pubkey, new Set(namedRelays(e))); } catch { /* see above */ }
+      try { this.#skipsNow(pubkey, [], [e]); } catch { /* see above */ }
     }
   }
 
@@ -438,8 +440,8 @@ export class FollowEditor {
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
     this.#migrateStopped(pk);
-    // Configured, the signer's, or named by the newest relay list kept: no longer skipped when down
-    // (now, and after each round, before anything can refuse).
+    const signer = account.session.bunker.relays;
+    const lists: Event[] = []; // every relay list this read was sent (theirs or not: #skipsNow checks)
     const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(rk?.list ?? null)));
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
@@ -447,15 +449,15 @@ export class FollowEditor {
     const named = new Set<string>(namedBy(saved));
     const rl: RelayRead[] = [];
     const reached = new Set<string>(); // connected, for either question, in this read
-    this.#relisted(pk, listed());
+    let skips: Set<string>; // as last checked (the loop ends just after a check)
     for (let round = 0; ; round++) {
       const asked = new Set(rl.map((r) => r.relay));
       // Every relay asked for this person before (it only grows), as it is now.
       const planned = uniqueRelays(home, this.#kept(consultedKey(pk)), writes, [...named]);
       // Counted before any is asked (with all this change has asked: `earlier` is in home); not
       // those chosen to be skipped when down (still asked), so that choice can bring it under.
-      const tolerated = this.#tolerated(pk);
-      if (planned.filter((r) => !tolerated.has(r)).length > MAX_NAMED_RELAYS) throw new FollowRefused(TOO_MANY_NAMED_RELAYS);
+      skips = this.#skipsNow(pk, signer, lists);
+      if (planned.filter((r) => !skips.has(r)).length > MAX_NAMED_RELAYS) throw new FollowRefused(TOO_MANY_NAMED_RELAYS);
       const ask = planned.filter((r) => !asked.has(r));
       if (!ask.length) break;
       if (round > 3) throw new FollowRefused(RELAYS_CHANGED);
@@ -463,8 +465,9 @@ export class FollowEditor {
       const reads = await this.#each(ask, RELAY_LIST_KIND, pk, signal);
       for (const r of reads) if (r.reached) reached.add(r.relay);
       rl.push(...reads);
+      for (const r of reads) lists.push(...r.events);
       rk = await this.#knownWritten(RELAY_LIST_KIND, pk);
-      this.#relisted(pk, listed());
+      this.#skipsNow(pk, signer, lists); // before anything can refuse
       this.#noDrops(rl, RELAY_LIST_KIND);
       writes = this.#writes(rk);
       // Every relay list seen (checked, theirs), not only the newest: a relay one names may hold their newest follow list.
@@ -473,7 +476,7 @@ export class FollowEditor {
       }
       for (const w of namedRelays(rk?.list ?? null)) named.add(w);
     }
-    this.#enough(rl, pk, writes, reached, listed(), this.#tolerated(pk));
+    this.#enough(rl, pk, writes, reached, listed(), skips);
     // The follow list, from every relay asked for the relay list (a skipped one too: it may answer now).
     const readFrom = uniqueRelays(rl.map((r) => r.relay));
     const fl = await this.#each(readFrom, FOLLOW_LIST_KIND, pk, signal);
@@ -481,8 +484,8 @@ export class FollowEditor {
     const known = await this.#knownWritten(FOLLOW_LIST_KIND, pk);
     this.#noDrops(fl, FOLLOW_LIST_KIND);
     // Both checked again, as things are now: one that connected for either question must have answered both.
+    const tolerated = this.#skipsNow(pk, signer, lists);
     const listedNow = listed();
-    const tolerated = this.#tolerated(pk);
     const skipped = [...this.#enough(rl, pk, writes, reached, listedNow, tolerated), ...this.#enough(fl, pk, writes, reached, listedNow, tolerated)]
       .filter((x, i, all) => all.findIndex((y) => y.relay === x.relay) === i);
     // Every relay asked answered both in full: sent to the configured relays and where they write.
@@ -514,15 +517,59 @@ export class FollowEditor {
     } catch { throw new FollowRefused(NO_STORAGE); }
   }
 
-  /** The relays the person chose to skip when down (normal form). NO_STORAGE if unreadable. */
-  #tolerated(pubkey: string): Set<string> {
-    return new Set(this.#kept(toleratedKey(pubkey)));
+  /**
+   * The relays the person chose to skip when down (normal form), each with the newest relay list
+   * kept when that was chosen (its basis; none for one kept by an earlier build, as a plain
+   * address). An entry that can't be read is left out (it is then waited for). NO_STORAGE if unreadable.
+   */
+  #skips(pubkey: string): Map<string, Basis | null> {
+    let raw: string | null;
+    try { raw = this.#host.storage.getItem(toleratedKey(pubkey)); } catch { throw new FollowRefused(NO_STORAGE); }
+    const skips = new Map<string, Basis | null>();
+    if (raw === null) return skips;
+    let list: unknown;
+    try { list = JSON.parse(raw); } catch { throw new FollowRefused(NO_STORAGE); }
+    if (!Array.isArray(list)) throw new FollowRefused(NO_STORAGE);
+    for (const x of list as unknown[]) {
+      const entry = typeof x === 'string' ? { relay: x, after: null } : x as { relay?: unknown; after?: unknown } | null;
+      if (!entry || typeof entry.relay !== 'string') continue;
+      let r: string;
+      try { r = normalizeURL(entry.relay); } catch { continue; }
+      const b = entry.after as { created_at?: unknown; id?: unknown } | null | undefined;
+      skips.set(r, b && typeof b.created_at === 'number' && typeof b.id === 'string' ? { created_at: b.created_at, id: b.id } : null);
+    }
+    return skips;
   }
 
-  /** Configured, the signer's, or named by the newest relay list: no longer skipped when down (for good). NO_STORAGE if storage won't. */
-  #relisted(pubkey: string, listed: Set<string>): void {
-    const back = [...this.#tolerated(pubkey)].filter((r) => listed.has(r));
-    if (back.length) this.#keep(toleratedKey(pubkey), [], back);
+  /** Keep `skips` (read back): NO_STORAGE if storage won't. */
+  #putSkips(pubkey: string, skips: Map<string, Basis | null>): void {
+    const value = JSON.stringify([...skips].map(([relay, after]) => ({ relay, after })));
+    try {
+      this.#host.storage.setItem(toleratedKey(pubkey), value);
+      if (this.#host.storage.getItem(toleratedKey(pubkey)) !== value) throw new Error('not kept');
+    } catch { throw new FollowRefused(NO_STORAGE); }
+  }
+
+  /**
+   * The relays still skipped when down for `pubkey`: every check of a skip comes here. One is no
+   * longer skipped, for good (taken out now, before anything is answered), once it is configured,
+   * one of `signer`, named by the newest relay list kept, or named by any of their signed relay
+   * lists in `lists` (each seen as it arrives) that sorts after its basis (date, then the lower id; any, for
+   * none). Lists at or before its basis never end it. NO_STORAGE if storage can't read or keep that.
+   */
+  #skipsNow(pubkey: string, signer: string[], lists: Event[] = []): Set<string> {
+    const skips = this.#skips(pubkey);
+    if (!skips.size) return new Set();
+    let k: Known | null;
+    try { k = this.known(RELAY_LIST_KIND, pubkey); } catch { throw new FollowRefused(NO_STORAGE); }
+    const listed = new Set(uniqueRelays(this.#host.relays(), signer, namedRelays(k?.list ?? null)));
+    const seen = lists.filter((e) => e.kind === RELAY_LIST_KIND && e.pubkey === pubkey && this.#host.verify(e));
+    const ended = [...skips].filter(([r, basis]) => listed.has(r) || seen.some((e) => (!basis || isNewerList(e, basis)) && namedRelays(e).includes(r)));
+    if (ended.length) {
+      for (const [r] of ended) skips.delete(r);
+      this.#putSkips(pubkey, skips);
+    }
+    return new Set(skips.keys());
   }
 
   /** An earlier version's Stop record (a list, or a map by relay): its relays are checked again, and it goes. NO_STORAGE if storage won't. */
@@ -545,10 +592,8 @@ export class FollowEditor {
    */
   #skipsStand(account: Paired, read: Read): boolean {
     try {
-      const pk = account.pubkey;
-      const tolerated = this.#tolerated(pk);
-      const listed = new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(this.known(RELAY_LIST_KIND, pk)?.list ?? null)));
-      return read.skipped.every((x) => tolerated.has(x.relay) && !listed.has(x.relay));
+      const skips = this.#skipsNow(account.pubkey, account.session.bunker.relays);
+      return read.skipped.every((x) => skips.has(x.relay));
     } catch { return false; }
   }
 
@@ -573,9 +618,13 @@ export class FollowEditor {
       const account = this.#host.accountFor(pairing); // as it is now, under the lock
       if (!account?.session || account.pubkey !== pk) return 'changed';
       try {
-        const listed = uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(this.known(RELAY_LIST_KIND, pk)?.list ?? null));
+        this.#skipsNow(pk, account.session.bunker.relays); // ends any no longer allowed
+        const k = this.known(RELAY_LIST_KIND, pk);
+        const listed = uniqueRelays(this.#host.relays(), account.session.bunker.relays, namedRelays(k?.list ?? null));
         if (listed.includes(r)) return 'listed';
-        this.#keep(toleratedKey(pk), [r]);
+        const skips = this.#skips(pk);
+        skips.set(r, k ? { created_at: k.list.created_at, id: k.list.id } : null);
+        this.#putSkips(pk, skips);
         return 'skipping';
       } catch { return 'failed'; }
     };
@@ -592,7 +641,11 @@ export class FollowEditor {
     try { r = normalizeURL(relay); } catch { return 'failed'; }
     const work = (): 'waiting' | 'changed' | 'failed' => {
       if (this.#host.accountFor(pairing)?.pubkey !== pk) return 'changed';
-      try { this.#keep(toleratedKey(pk), [], [r]); return 'waiting'; } catch { return 'failed'; }
+      try {
+        const skips = this.#skips(pk);
+        if (skips.delete(r)) this.#putSkips(pk, skips);
+        return 'waiting';
+      } catch { return 'failed'; }
     };
     if (!this.#locks) return work();
     return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'waiting' | 'changed' | 'busy' | 'failed';
@@ -606,7 +659,7 @@ export class FollowEditor {
   relaysChecked(pubkey: string, signerRelays: string[]): { skippable: string[]; skipped: string[] } | null {
     try {
       const listed = new Set(uniqueRelays(this.#host.relays(), signerRelays, namedRelays(this.known(RELAY_LIST_KIND, pubkey)?.list ?? null)));
-      const tolerated = this.#tolerated(pubkey);
+      const tolerated = this.#skipsNow(pubkey, signerRelays);
       return { skippable: this.#kept(consultedKey(pubkey)).filter((r) => !listed.has(r) && !tolerated.has(r)), skipped: [...tolerated] };
     } catch { return null; }
   }

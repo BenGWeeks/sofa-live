@@ -152,7 +152,7 @@ describe('the Follow button', () => {
     expect(store.get(toleratedKey(me.pk))).toBeUndefined(); // nothing yet
     click(buttonNamed('Skip when down'));
     await vi.waitFor(() => expect(toasts()).toContain('x.example.org will be skipped when it can’t be reached or read. Press Follow again.'));
-    expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([X]);
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([X]);
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X); // still checked
     expect(signed).toHaveLength(0);
     expect(sent).toHaveLength(0);
@@ -179,11 +179,11 @@ describe('the Follow button', () => {
     await vi.waitFor(() => expect($(`always-wait:${X}`)).toBeTruthy());
     expect(document.body.textContent).toContain('Relays skipped when down');
     expect(document.body.textContent).not.toContain('Relays checked for your follow list');
-    expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([X]);
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([X]);
     click($(`always-wait:${X}`));
     await vi.waitFor(() => expect($(`skip:${X}`)).toBeTruthy());
     expect(toasts()).toContain('Follow will wait for x.example.org every time');
-    expect(JSON.parse(store.get(toleratedKey(me.pk))!)).toEqual([]);
+    expect(JSON.parse(store.get(toleratedKey(me.pk))!).map((x: { relay: string }) => x.relay)).toEqual([]);
     expect(document.body.textContent).not.toContain('Relays skipped when down');
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X);
   });
