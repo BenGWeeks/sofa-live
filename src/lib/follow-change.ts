@@ -80,7 +80,9 @@ export const consultedKey = (pubkey: string): string => `sofa-live:follow-relays
  * be skipped only if it never connects in that read and isn't configured, the signer's, or named
  * by the newest relay list seen in it.
  */
-export const toleratedKey = (pubkey: string): string => `sofa-live:follow-relays-tolerated:${pubkey}`;
+export const toleratedKey = (pubkey: string): string => `sofa-live:follow-skips-v2:${pubkey}`;
+/** Where branch builds kept skips (never indexed for every account): ignored, and tidied away for the account reading. */
+const oldToleratedKey = (pubkey: string): string => `sofa-live:follow-relays-tolerated:${pubkey}`;
 export const KEPT_FOR_NEXT = 'Couldn’t send your last change yet; it’s kept and will be included next time';
 export const TOO_MANY_NAMED_RELAYS = 'More than 100 relays would need checking, so nothing was changed. In Settings, mark ones you no longer use as skipped when down';
 export const FOLLOW_IN_PROGRESS = 'A change to your follow list is in progress. Try again when it’s done';
@@ -449,6 +451,7 @@ export class FollowEditor {
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
     this.#migrateStopped(pk);
+    try { this.#host.storage.removeItem(oldToleratedKey(pk)); } catch { /* only tidying: it is never read */ }
     const signer = account.session.bunker.relays;
     const lists: Event[] = []; // every relay list this read was sent (theirs or not: #skipsNow checks)
     const listed = (): Set<string> => new Set(uniqueRelays(this.#host.relays(), account.session.bunker.relays, listedRelays(rk?.list ?? null)));

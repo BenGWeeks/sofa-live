@@ -1338,6 +1338,21 @@ describe('Follow and Unfollow', () => {
     expect(skippedNow(t)).toEqual([]);
   });
 
+  it('a skip kept by an earlier branch build (the old key), for an account signed out or in: ignored (Follow waits for X), and tidied away for the account reading', async () => {
+    const X = 'wss://x.example.org';
+    const t = tv();
+    t.store.set(`sofa-live:follow-relays-tolerated:${host.pk}`, JSON.stringify([`${X}/`])); // signed out
+    t.store.set(`sofa-live:follow-relays-tolerated:${me.pk}`, JSON.stringify([`${X}/`]));
+    await t.app.start();
+    t.app.config = { ...t.app.config!, relays: [...R] }; // a config change: nothing to visit
+    t.relays.all([follows([A], NOW - 500)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    expect(t.store.has(`sofa-live:follow-relays-tolerated:${me.pk}`)).toBe(false);
+    expect(t.app.followRelays?.skipped).toEqual([]);
+  });
+
   it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
     const X = 'wss://x.example.org';
     const t = tv();

@@ -191,7 +191,7 @@ The steps:
    not configured, your signer's or in the newest relay list this TV keeps, and no change of
    yours under way ("A change to your follow list is in progress. Try again when it's done").
    If any of that changed, nothing is. Otherwise the relay is added to the relays skipped when
-   down (`sofa-live:follow-relays-tolerated:<pubkey>`); nothing else changes, and no Follow
+   down (`sofa-live:follow-skips-v2:<pubkey>`; a skip kept by a branch build under the earlier key is ignored); nothing else changes, and no Follow
    runs. Such a relay is **still asked every time**. It is skipped only if, in that read, it
    never connects (for either question, on any attempt) or wants a log-in, and at that moment
    it isn't configured, your signer's, or named by the newest relay list seen in that read.

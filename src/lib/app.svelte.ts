@@ -146,6 +146,7 @@ export class LiveApp {
   #serverConfig = $state<ServerConfig | null>(null);
   /** The server's config (its relays). A change ends, at once, every skip (when down) a relay it names had. */
   get config(): ServerConfig | null { return this.#serverConfig; }
+  // Never assign it inside $derived or $effect: it writes storage (skips ended) as it is set.
   set config(next: ServerConfig | null) {
     this.#serverConfig = next;
     this.#skipsMayHaveEnded();
@@ -829,7 +830,6 @@ export class LiveApp {
   }
 
   #relaysRev = $state(0);
-  /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
   /** The configuration or a stored account changed: skips (when down) that no longer hold end now, for every account. */
   #skipsMayHaveEnded(): void {
     if (!this.#follow) return; // (not yet made: nothing has been read)
@@ -839,6 +839,7 @@ export class LiveApp {
     this.#relaysRev++;
   }
 
+  /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
   get followRelays(): { skippable: string[]; skipped: string[] } | null {
     void this.#relaysRev;
     const account = this.account;
