@@ -22,7 +22,7 @@ export type Dialog =
   /** Sign in (or Add account); `again`: Pair again, for that paired account whose phone stopped answering. */
   | { kind: 'pair'; again?: string }
   | { kind: 'account' }
-  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; pairing?: string | null }
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; dismissLabel?: string; danger?: boolean; onConfirm: () => void; pairing?: string | null }
   | { kind: 'keyboard'; title: string; value?: string; submitLabel?: string; hint?: string; onSubmit: (value: string) => void; pairing?: string | null }
   /** The exact chat message, before it is posted (CHAT_POSTING). */
   | { kind: 'post'; address: string; text: string; pairing: string | null }

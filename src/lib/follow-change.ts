@@ -50,9 +50,11 @@ export class RelayRefused extends FollowRefused {
   readonly relay: string;
   readonly pubkey: string;
   readonly stoppable: boolean;
-  constructor(message: string, relay: string, pubkey: string, stoppable: boolean) {
+  /** Never connected; connected but didn't answer in full; wants a log-in. */
+  readonly why: 'unreachable' | 'silent' | 'auth';
+  constructor(message: string, relay: string, pubkey: string, stoppable: boolean, why: 'unreachable' | 'silent' | 'auth') {
     super(message);
-    this.relay = relay; this.pubkey = pubkey; this.stoppable = stoppable;
+    this.relay = relay; this.pubkey = pubkey; this.stoppable = stoppable; this.why = why;
   }
 }
 /** Signed out, or signed in as someone else, or stopped: nothing more is done. */
@@ -76,7 +78,7 @@ export const consultedKey = (pubkey: string): string => `sofa-live:follow-relays
 /** Relays the person chose to stop checking (normal form): not asked unless configured, the signer's, or named by the newest relay list. */
 export const stoppedKey = (pubkey: string): string => `sofa-live:follow-relays-stopped:${pubkey}`;
 export const KEPT_FOR_NEXT = 'Couldn’t send your last change yet; it’s kept and will be included next time';
-export const TOO_MANY_NAMED_RELAYS = 'Your relay lists name too many relays to check, so nothing was changed';
+export const TOO_MANY_NAMED_RELAYS = 'Your follow list would be checked on more than 100 relays, so nothing was changed. In Settings, stop checking ones that aren’t in your current relay list';
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
 export const NOTHING_TO_CHANGE = 'There’s nothing to change in your follow list';
 export const PHONE_REFUSED = 'Your phone didn’t sign it, so nothing was changed. If it keeps refusing, sign out and sign in again on your phone';
@@ -94,9 +96,15 @@ const named = (relay: string): string => plainLine(relay.replace(/^(wss:\/\/[^/]
 export const writeRelaySilent = (relay: string): string => `Your relay ${named(relay)} didn’t answer, so nothing was changed`;
 export const writeRelayAuth = (relay: string): string => `Your relay ${named(relay)} wants this TV to log in before it reads, which it can’t, so nothing was changed`;
 export const relayUnreachable = (relay: string): string => `Couldn’t reach ${named(relay)}, so nothing was changed. Try again later`;
-export const stopCheckingLabel = (relay: string): string => `Stop checking ${named(relay)}`;
-export const stopCheckingTitle = (relay: string): string => `Stop checking ${named(relay)}?`;
-export const STOP_CHECKING_BODY = 'It’s not in your current relay list. If it holds a newer follow list, that list won’t be seen.';
+/** A relay's name for the screen: no wss://, no root slash, at most 60 characters. */
+export const shortRelay = (relay: string): string => plainLine(relay.replace(/^wss:\/\//, '').replace(/\/$/, ''), 60) || 'one of your relays';
+/** The refusal that offers Stop checking: its title. */
+export const stopCheckingOffer = (e: RelayRefused): string => e.why === 'unreachable' ? `Couldn’t reach ${shortRelay(e.relay)}`
+  : e.why === 'auth' ? `${shortRelay(e.relay)} wants a log-in` : `${shortRelay(e.relay)} didn’t answer`;
+export const STOP_CHECKING_OFFER_BODY = 'Nothing was changed. It isn’t in your current relay list, so you can try again later or stop checking it.';
+export const stopCheckingTitle = (relay: string): string => `Stop checking ${shortRelay(relay)}?`;
+export const STOP_CHECKING_BODY = 'It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here.';
+export const stoppedChecking = (relay: string): string => `No longer checking ${shortRelay(relay)}. Press Follow again.`;
 export const relaySilent = (relay: string): string => `The relay ${named(relay)} didn’t answer, so nothing was changed. Try again later`;
 export const relayUnreadable = (relay: string, kind: number): string =>
   `The relay ${named(relay)} sent a ${kind === RELAY_LIST_KIND ? 'relay' : 'follow'} list this TV couldn’t read, so nothing was changed`;
@@ -167,7 +175,7 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((r
   signal.addEventListener('abort', done, { once: true });
 });
 
-interface Read { known: Known; relayListId: string | null; readFrom: string[]; sendTo: string[]; mayForget: string[] }
+interface Read { known: Known; relayListId: string | null; readFrom: string[]; sendTo: string[] }
 
 export class FollowEditor {
   #host: FollowHost;
@@ -357,9 +365,10 @@ export class FollowEditor {
     const isWrite = new Set(writes.map((r) => normalizeURL(r)));
     for (const r of reads) {
       if (r.answered) continue;
-      if (r.auth) throw new FollowRefused(writeRelayAuth(r.relay));
-      const message = !reached.has(r.relay) ? relayUnreachable(r.relay) : isWrite.has(normalizeURL(r.relay)) ? writeRelaySilent(r.relay) : relaySilent(r.relay);
-      throw new RelayRefused(message, r.relay, pubkey, !listed.has(r.relay));
+      const stoppable = !listed.has(r.relay);
+      if (r.auth) throw new RelayRefused(writeRelayAuth(r.relay), r.relay, pubkey, stoppable, 'auth');
+      if (!reached.has(r.relay)) throw new RelayRefused(relayUnreachable(r.relay), r.relay, pubkey, stoppable, 'unreachable');
+      throw new RelayRefused(isWrite.has(normalizeURL(r.relay)) ? writeRelaySilent(r.relay) : relaySilent(r.relay), r.relay, pubkey, stoppable, 'silent');
     }
   }
 
@@ -382,7 +391,7 @@ export class FollowEditor {
    * Look for newer lists (relay list, then follow list) everywhere they might be; K is then the
    * base. The relays asked only grow: the configured and signer's relays, `earlier` (every relay
    * an earlier read of this change asked), every relay asked for this person before (kept until
-   * a change is sent and accepted), every relay K's relay list names (as saved, before anything
+   * the person chooses to stop checking it), every relay K's relay list names (as saved, before anything
    * is asked), and every relay any relay list seen names (K's, or one a relay sent, even an older
    * one; every r tag, whatever its marker). Every relay asked for the relay list is asked for the
    * follow list too, and every one must answer both in full. Not asked: one the person chose to
@@ -395,7 +404,7 @@ export class FollowEditor {
     const namedBy = (k: Known | null): string[] => (k ? [...namedRelays(k.list), ...namedBy(k.prev)] : []);
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
-    const consulted = this.#kept(consultedKey(pk)); // every relay asked for this person before, until a send lets it go
+    const consulted = this.#kept(consultedKey(pk)); // every relay asked for this person before (only grows; Stop checking takes one out)
     const stopped = new Set(this.#kept(stoppedKey(pk)));
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
@@ -418,6 +427,9 @@ export class FollowEditor {
       for (const r of reads) if (r.reached) reached.add(r.relay);
       rl.push(...reads);
       rk = await this.#knownWritten(RELAY_LIST_KIND, pk);
+      // A stopped relay configured, the signer's, or named by the newest relay list again: checked again, for good.
+      const back = [...stopped].filter((r) => listed().has(r));
+      if (back.length) { this.#keep(stoppedKey(pk), [], back); for (const r of back) stopped.delete(r); }
       this.#noDrops(rl, RELAY_LIST_KIND);
       writes = this.#writes(rk);
       // Every relay list seen (checked, theirs), not only the newest: a relay one names may hold their newest follow list.
@@ -438,9 +450,7 @@ export class FollowEditor {
     const sendTo = uniqueRelays(this.#host.relays(), writes);
     if (!known) throw new FollowRefused(NO_FOLLOW_LIST); // never a list from nothing
     if (known.conflict) throw new FollowRefused(CONFLICT);
-    // May be let go of once a change is sent and accepted: named by no current list.
-    const keep = listed();
-    return { known, relayListId: rk?.list.id ?? null, readFrom, sendTo, mayForget: readFrom.filter((r) => !keep.has(r)) };
+    return { known, relayListId: rk?.list.id ?? null, readFrom, sendTo };
   }
 
   /** Relays kept under `key` (normal form): NO_STORAGE if unreadable. */
@@ -466,15 +476,34 @@ export class FollowEditor {
   }
 
   /**
-   * The person chose to stop checking `relay` (not configured, the signer's, or in the newest
-   * relay list: those are never offered): it is forgotten, and not asked again unless one of
-   * those names it. False if storage won't keep it.
+   * The person chose to stop checking `relay` (never offered for one configured, the signer's,
+   * or in the newest relay list): stopped first, then forgotten, so a failed write never leaves
+   * it neither. Not asked again unless one of those names it. False if storage won't keep it.
    */
   stopChecking(pubkey: string, relay: string): boolean {
     let r: string;
     try { r = normalizeURL(relay); } catch { return false; }
-    try { this.#keep(consultedKey(pubkey), [], [r]); this.#keep(stoppedKey(pubkey), [r]); return true; } catch { return false; }
+    try { this.#keep(stoppedKey(pubkey), [r]); this.#keep(consultedKey(pubkey), [], [r]); return true; } catch { return false; }
   }
+
+  /** Check `relay` again (Settings): no longer stopped, and asked from the next change on. False if storage won't keep it. */
+  checkAgain(pubkey: string, relay: string): boolean {
+    let r: string;
+    try { r = normalizeURL(relay); } catch { return false; }
+    try { this.#keep(consultedKey(pubkey), [r]); this.#keep(stoppedKey(pubkey), [], [r]); return true; } catch { return false; }
+  }
+
+  /**
+   * For Settings: the relays checked for `pubkey`'s lists that the person may stop checking (not
+   * configured, the signer's, or named by K's relay list), and those stopped. Null if storage can't be read.
+   */
+  relaysChecked(pubkey: string, signerRelays: string[]): { stoppable: string[]; stopped: string[] } | null {
+    try {
+      const listed = new Set(uniqueRelays(this.#host.relays(), signerRelays, namedRelays(this.known(RELAY_LIST_KIND, pubkey)?.list ?? null)));
+      return { stoppable: this.#kept(consultedKey(pubkey)).filter((r) => !listed.has(r)), stopped: this.#kept(stoppedKey(pubkey)) };
+    } catch { return null; }
+  }
+
   /**
    * Step one: read, and work out the change from K (to show in the confirmation). Nothing is
    * signed or sent. A list too big to sign, or dated too far ahead, is refused here.
@@ -654,12 +683,6 @@ export class FollowEditor {
       result = await this.#host.publish(event, sendTo, { signal, mayPublish });
     } catch {
       throw new FollowRefused(MAYBE_SAVED);
-    }
-    // Sent, and accepted by a relay (an OK): relays no current list names, that answered both
-    // questions in full in both reads after the question, are let go of. Never before.
-    if (result.ok.length) {
-      const letGo = again.mayForget.filter((r) => first.readFrom.includes(r));
-      try { this.#keep(consultedKey(pk), [], letGo); } catch { /* kept: asked again next time */ }
     }
     const refused = new Set((result.rejected ?? []).map((r) => normalizeURL(r)));
     const rejected = !result.ok.length && result.sent.length > 0 && result.sent.every((r) => refused.has(normalizeURL(r)));

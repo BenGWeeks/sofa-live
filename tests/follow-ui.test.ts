@@ -7,7 +7,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { finalizeEvent, type EventTemplate } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { consultedKey, FOLLOW_EXPLAINED_KEY, relayUnreachable, resetApp, STOP_CHECKING_BODY, stoppedKey, type LiveApp } from '../src/lib/app.svelte.ts';
+import { consultedKey, FOLLOW_EXPLAINED_KEY, relayUnreachable, resetApp, stoppedKey, type LiveApp } from '../src/lib/app.svelte.ts';
 import { ACCOUNT_KEY, loadAccounts, pairingId, PHONE_SILENT, PhoneSilent, saveAccounts } from '../src/lib/nostr/account.ts';
 import { switchTo } from '../src/ui/accounts.ts';
 import type { Screen } from '../src/lib/nav/router.svelte.ts';
@@ -127,7 +127,7 @@ describe('the Follow button', () => {
     expect(dialogText()).not.toContain('Follow lists on Nostr are public');
   });
 
-  it('a relay no current list names can’t be reached: Stop checking is offered, asked first, forgets only it, and runs no Follow; the next Follow doesn’t ask it', async () => {
+  it('a relay no current list names can’t be reached: Stop checking… is offered (Close or it), asked first, forgets only it, and runs no Follow; the next Follow doesn’t ask it', async () => {
     await start();
     const X = 'wss://x.example.org/', Y = 'wss://y.example.org/';
     store.set(consultedKey(me.pk), JSON.stringify([X, Y]));
@@ -140,15 +140,18 @@ describe('the Follow button', () => {
     };
     await openPlayer(`${host.pk}:a`);
     click($('follow'));
-    await vi.waitFor(() => expect(dialogText()).toContain(relayUnreachable(X)));
-    expect(buttonNamed('Stop checking wss://x.example.org')).toBeTruthy();
-    click(buttonNamed('Stop checking wss://x.example.org'));
-    await vi.waitFor(() => expect(dialogText()).toContain('Stop checking wss://x.example.org?'));
-    expect(dialogText()).toContain(STOP_CHECKING_BODY);
-    expect(STOP_CHECKING_BODY).toBe('It’s not in your current relay list. If it holds a newer follow list, that list won’t be seen.');
+    await vi.waitFor(() => expect(dialogText()).toContain('Couldn’t reach x.example.org'));
+    expect(dialogText()).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or stop checking it.');
+    expect(buttonNamed('Close')).toBeTruthy();
+    expect(buttonNamed('Cancel')).toBeNull();
+    click(buttonNamed('Stop checking…'));
+    await vi.waitFor(() => expect(dialogText()).toContain('Stop checking x.example.org?'));
+    expect(dialogText()).toContain('It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here.');
+    expect(buttonNamed('Stop checking')!.classList.contains('danger')).toBe(true);
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel'); // Cancel focused
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X); // nothing yet
     click(buttonNamed('Stop checking'));
-    await vi.waitFor(() => expect(toasts()).toContain('Sofa Live no longer checks wss://x.example.org for your lists'));
+    await vi.waitFor(() => expect(toasts()).toContain('No longer checking x.example.org. Press Follow again.'));
     const kept = JSON.parse(store.get(consultedKey(me.pk))!) as string[];
     expect(kept).not.toContain(X);
     expect(kept).toContain(Y);
@@ -159,6 +162,25 @@ describe('the Follow button', () => {
     await ask('Follow Goat Farmer?');
     expect(asked).not.toContain(X);
     expect(asked).toContain(Y);
+  });
+
+  it('Settings: relays that may be stopped (Stop checking…, asked first), and relays not checked (Check again)', async () => {
+    await start();
+    const X = 'wss://x.example.org/';
+    store.set(consultedKey(me.pk), JSON.stringify([X, 'wss://relay.example.org/']));
+    click($('settings'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Relays checked for your follow list'));
+    expect($('stop-checking:wss://relay.example.org/')).toBeNull(); // configured: never offered
+    click($(`stop-checking:${X}`));
+    await vi.waitFor(() => expect(dialogText()).toContain('Stop checking x.example.org?'));
+    click(buttonNamed('Stop checking'));
+    await vi.waitFor(() => expect($(`check-again:${X}`)).toBeTruthy());
+    expect($(`stop-checking:${X}`)).toBeNull();
+    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([X]);
+    click($(`check-again:${X}`));
+    await vi.waitFor(() => expect($(`stop-checking:${X}`)).toBeTruthy());
+    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([]);
+    expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X);
   });
 
   it('a configured relay can’t be reached: said, and no Stop checking (it must be fixed where it is set)', async () => {

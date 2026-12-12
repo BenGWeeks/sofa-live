@@ -104,8 +104,8 @@ the app's connection in your signer app), then tell us.
   other people, each within 10 minutes of this TV's clock (else refused). It is never dated past that,
   except one second after a list dated later; anything more than 10 minutes past it is refused, checked
   again just before sending (then never later than it, or one second after the list replaced). Every
-  relay read (configured, the signer's, every relay asked for the account before (kept, and let go of
-  only after a send a relay accepted, if it answered in full and no current list names it), every
+  relay read (configured, the signer's, every relay asked for the account before (kept: it leaves only
+  when the person chooses Stop checking), every
   relay K's saved relay list names, and every relay any relay list seen names, whatever its marker;
   at most 100, counted before any is asked; the set only grows while a change is under way; none is
   skipped, except one the person chose to stop checking, offered only for a relay no current list,

@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, stoppedKey, RelayRefused, stopCheckingLabel, stopCheckingTitle, STOP_CHECKING_BODY, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, stoppedKey, RelayRefused, shortRelay, stopCheckingOffer, STOP_CHECKING_OFFER_BODY, stopCheckingTitle, STOP_CHECKING_BODY, stoppedChecking, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -797,7 +797,25 @@ export class LiveApp {
 
   /** Stop checking `relay` for `pubkey`'s lists (offered only for a relay no current list names): false if storage won't keep it. */
   stopCheckingRelay(pubkey: string, relay: string): boolean {
-    return this.#follow.stopChecking(pubkey, relay);
+    const done = this.#follow.stopChecking(pubkey, relay);
+    this.#relaysRev++;
+    return done;
+  }
+
+  /** Check a stopped relay again (Settings): false if storage won't keep it. */
+  checkRelayAgain(pubkey: string, relay: string): boolean {
+    const done = this.#follow.checkAgain(pubkey, relay);
+    this.#relaysRev++;
+    return done;
+  }
+
+  #relaysRev = $state(0);
+  /** The signed-in account's relays for Settings: those it may stop checking, and those stopped. Null if none, or storage can't be read. */
+  get followRelays(): { stoppable: string[]; stopped: string[] } | null {
+    void this.#relaysRev;
+    const account = this.account;
+    if (!account?.session) return null;
+    return this.#follow.relaysChecked(account.pubkey, account.session.bunker.relays);
   }
 
   /** Has this TV told the viewer, once, that follow lists are public? */

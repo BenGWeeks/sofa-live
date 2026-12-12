@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Settings: the family filter, the account, the relays (read-only here; set in .env), and About. */
   import { CHAT_POSTING, FOLLOWING, ZAPS } from '../../../shared/features.ts';
-  import { app, SAVE_FAILED, sayHowApprovalWent } from '../../lib/app.svelte.ts';
+  import { app, SAVE_FAILED, sayHowApprovalWent, shortRelay, STOP_CHECKING_BODY, stopCheckingTitle } from '../../lib/app.svelte.ts';
   import { askSignOut } from '../accounts.ts';
   import { displayName } from '../../lib/live/profiles.ts';
 
@@ -24,6 +24,20 @@
       body: 'Streams their makers marked for adults (a content warning, an nsfw tag, or 🔞) will be listed, with an 18+ tag. Anyone using this TV will see them.',
       onConfirm: () => { if (app.setHideAdult(false)) app.toast('Adult streams shown, tagged 18+'); else app.toast(SAVE_FAILED, 'error'); },
     });
+  }
+
+  const followRelays = $derived(FOLLOWING && pubkey ? app.followRelays : null);
+
+  function stopChecking(relay: string) {
+    const who = pubkey, pairing = app.pairing;
+    app.router.openDialog({
+      kind: 'confirm', title: stopCheckingTitle(relay), body: STOP_CHECKING_BODY, confirmLabel: 'Stop checking', danger: true, pairing,
+      onConfirm: () => { if (app.stopCheckingRelay(who, relay)) app.toast(`No longer checking ${shortRelay(relay)}`); else app.toast(SAVE_FAILED, 'error'); },
+    });
+  }
+
+  function checkAgain(relay: string) {
+    if (app.checkRelayAgain(pubkey, relay)) app.toast(`Checking ${shortRelay(relay)} again`); else app.toast(SAVE_FAILED, 'error');
   }
 
   function allowPosting() {
@@ -74,6 +88,26 @@
         <p class="relays">{#each app.relays as relay, i (relay)}{#if i}<span class="sep muted">·</span>{/if}<code>{relay}</code>{/each}</p>
       </div>
     </div>
+    {#if followRelays}
+      <div class="item">
+        <div>
+          <h3>Relays checked for your follow list</h3>
+          <p class="muted small">Before each Follow or Unfollow, every relay your follow list has been found on is checked. These aren’t configured, your signer’s, or in your current relay list, so you can stop checking them.</p>
+          {#each followRelays.stoppable as relay (relay)}
+            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`stop-checking:${relay}`} onclick={() => stopChecking(relay)}>Stop checking…</button></div>
+          {:else}<p class="muted small">None</p>{/each}
+        </div>
+      </div>
+      <div class="item">
+        <div>
+          <h3>Relays not checked</h3>
+          <p class="muted small">Relays you chose to stop checking for your follow list. Check one again if it’s back.</p>
+          {#each followRelays.stopped as relay (relay)}
+            <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`check-again:${relay}`} onclick={() => checkAgain(relay)}>Check again</button></div>
+          {:else}<p class="muted small">None</p>{/each}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <div class="group">
@@ -103,6 +137,7 @@
   .item h3 { font-size: 1.9rem; margin-bottom: 0.3rem; }
   .item > div:first-child { min-width: 0; flex: 1; }
   .relays { margin-top: 0.6rem; }
+  .relay-row { margin-top: 0.5rem; align-items: center; gap: 1rem; }
   .toggle { min-width: 9rem; justify-content: center; }
   .toggle.on:not(:focus) { background: var(--surface-3); box-shadow: inset 0 0 0 0.2rem var(--fg); }
   .sep { margin: 0 0.8rem; }

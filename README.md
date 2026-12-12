@@ -159,10 +159,8 @@ The steps:
      your lists.
    - **Every relay asked for your lists before**, kept on this TV for each account
      (`sofa-live:follow-relays:<pubkey>`): kept before a relay is asked, so a change that is
-     refused never asks fewer next time. One is let go of only once a change is sent and a
-     relay accepts it (an OK), having had it answer both questions in full in both reads after
-     the question, and no current list names it (not the newest relay list, not this TV's or
-     your signer's). Any refusal, or a send no relay accepts, lets go of none.
+     refused never asks fewer next time. This set only grows: a relay leaves it only when you
+     choose "Stop checking" (below).
    - **Every relay your relay lists (NIP-65, kind 10002) name**: K's relay list as saved on
      this TV (asked from the start), and every relay list with your signature a relay sends in
      this read, newer or older (their relays asked in turn): where other apps may have put your
@@ -170,7 +168,7 @@ The steps:
      this TV won't use (`ws://`, a local or IP address, a user name or password, not a relay
      address) is skipped on its own; the rest of that list still counts, however many it names
      (up to 100 relays asked in all, by one change, counted before any is asked: more, and
-     nothing is changed). Where the list is *sent* is
+     nothing is changed, and it says to stop checking some in Settings). Where the list is *sent* is
      stricter (step 2 and step 8).
 
    **The relays asked only grow** while a change is under way: every relay an earlier read of
@@ -178,15 +176,21 @@ The steps:
    asked for your relay list is asked for your follow list too, even if a newer relay list no
    longer names it. None is ever skipped on its own.
 
-   **Stop checking, by choice.** When a change is refused because a relay couldn't be reached
-   or didn't answer, and that relay isn't configured, your signer's, or named by the newest
-   relay list seen, the refusal offers "Stop checking <relay>". It asks first: "Stop checking
-   <relay>? It's not in your current relay list. If it holds a newer follow list, that list
-   won't be seen." On OK, that relay alone is forgotten, and not asked again
-   (`sofa-live:follow-relays-stopped:<pubkey>`) unless the configured relays, your signer, or
-   your newest relay list name it again. Nothing else changes, and no Follow runs. A relay
-   that is configured, your signer's or in your current relay list is never offered: fix it
-   there.
+   **Stop checking, by choice.** When a change is refused because a relay couldn't be reached,
+   didn't answer, or wants a log-in, and that relay isn't configured, your signer's, or named
+   by the newest relay list seen, the refusal says so ("Couldn't reach <relay>", "<relay> didn't
+   answer" or "<relay> wants a log-in": "Nothing was changed. It isn't in your current relay
+   list, so you can try again later or stop checking it.") with **Close** and **Stop
+   checking…**. That asks first: "Stop checking <relay>? It's not in your current relay list.
+   If your newest follow list is only there, people on it could be dropped the next time you
+   follow or unfollow here." On OK, that relay alone is marked stopped
+   (`sofa-live:follow-relays-stopped:<pubkey>`, written first), then forgotten, and not asked
+   again: "No longer checking <relay>. Press Follow again." Nothing else changes, and no
+   Follow runs. A relay that is configured, your signer's or in your current relay list is
+   never offered: fix it there. If a stopped relay is configured, your signer's or in your
+   newest relay list again, it is checked again for good. **Settings** lists the relays checked
+   for your follow list that you may stop checking (Stop checking…), and the relays not checked
+   (Check again).
 
    Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
    `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,

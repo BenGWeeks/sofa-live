@@ -12,7 +12,7 @@
    * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
-  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, STOP_CHECKING_BODY, stopCheckingLabel, stopCheckingTitle } from '../../lib/app.svelte.ts';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, STOP_CHECKING_BODY, STOP_CHECKING_OFFER_BODY, stopCheckingOffer, stopCheckingTitle, stoppedChecking } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -47,16 +47,17 @@
   function offerToStopChecking(e: RelayRefused, pairing: string | null) {
     const { relay, pubkey } = e;
     app.router.openDialog({
-      kind: 'confirm', title: 'Nothing was changed', body: e.message, confirmLabel: stopCheckingLabel(relay), pairing,
+      kind: 'confirm', title: stopCheckingOffer(e), body: STOP_CHECKING_OFFER_BODY, confirmLabel: 'Stop checking…', dismissLabel: 'Close', pairing,
       onConfirm: () => app.router.openDialog({
         kind: 'confirm', title: stopCheckingTitle(relay), body: STOP_CHECKING_BODY, confirmLabel: 'Stop checking', danger: true, pairing,
         onConfirm: () => {
-          if (app.stopCheckingRelay(pubkey, relay)) app.toast(`Sofa Live no longer checks ${relay.replace(/\/$/, '')} for your lists`);
+          if (app.stopCheckingRelay(pubkey, relay)) app.toast(stoppedChecking(relay));
           else app.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
         },
       }),
     });
   }
+
 
   async function ask() {
     if (busy) return;
