@@ -15,7 +15,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
-  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, RelayRefused, stoppedKey, relaySilent, relayUnreachable, relayUnreadable, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, FOLLOW_IN_PROGRESS, ACCOUNTS_CHANGED, consultedKey, RelayRefused, stoppedKey, relaySilent, relayUnreachable, relayUnreadable, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
@@ -609,11 +609,11 @@ describe('Follow and Unfollow', () => {
     t.relays.by.set(X, 'down');
     t.relays.outbox.set(X, 'down');
     await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
-    expect(t.app.stopCheckingRelay(me.pk, X)).toBe(true);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
     const kept = JSON.parse(t.store.get(consultedKey(me.pk))!) as string[];
     expect(kept).not.toContain(`${X}/`);
     expect(kept).toContain(`${Y}/`);
-    expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual([`${X}/`]);
+    expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual({ [`${X}/`]: NOW - 100 }); // with the date of the relay list it was stopped over
     t.relays.asked = []; t.relays.outboxAsked = [];
     expect(await change(t, C.pk, 'follow')).toBe('followed');
     expect([...t.relays.asked, ...t.relays.outboxAsked]).not.toContain(X);
@@ -742,18 +742,117 @@ describe('Follow and Unfollow', () => {
     t.relays.all([follows([A], NOW - 500)]);
     t.relays.allOutbox([relayList([['r', W]], NOW - 100)]);
     t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
-    expect(t.app.stopCheckingRelay(me.pk, X)).toBe(true);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
     t.relays.allOutbox([relayList([['r', W], ['r', X]], NOW - 50)]); // back in the newest list
     t.relays.outbox.set(X, [relayList([['r', W], ['r', X]], NOW - 50)]);
     t.relays.by.set(X, [follows([A], NOW - 500)]);
     expect(await change(t, C.pk, 'follow')).toBe('followed');
-    expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual([]);
+    expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual({});
     // Out of the list again, and down: refused (it is checked), and Stop checking may be offered again.
     t.relays.allOutbox([relayList([['r', W]], NOW - 10)]);
     t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
     const e = await change(t, D.pk, 'follow').catch((x: unknown) => x as RelayRefused);
     expect(e).toBeInstanceOf(RelayRefused);
     expect([(e as RelayRefused).relay, (e as RelayRefused).stoppable]).toEqual([`${X}/`, true]);
+  });
+
+  it('a stopped relay is checked again the moment a newer relay list of theirs names it, even if the read is then cancelled; the next Follow asks it and keeps B', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 300)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing); // K's relay list: W, dated NOW - 300
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
+    expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual({ [`${X}/`]: NOW - 300 });
+    // A newer list naming X arrives from one relay (and a newer one still, without X, from
+    // another) while a third hangs; then it's cancelled.
+    t.relays.outbox.set(R[0]!, [relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(R[1]!, [relayList([['r', W], ['r', X]], NOW - 100)]);
+    t.relays.outbox.set(R[2]!, 'hang');
+    const stop = new AbortController();
+    const reading = t.app.prepareFollow(C.pk, 'follow', t.app.pairing, stop.signal);
+    await vi.waitFor(() => expect(JSON.parse(t.store.get(stoppedKey(me.pk))!)).toEqual({}));
+    stop.abort();
+    await expect(reading).rejects.toThrow();
+    // Newer still: X no longer named. X is checked (as any relay asked before): B is kept.
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.by.set(X, [follows([A, B], NOW - 100)]);
+    t.relays.asked = [];
+    expect(await change(t, D.pk, 'follow')).toBe('followed');
+    expect(t.relays.asked).toContain(X);
+    expect(pks(t.sent[0]!.event.tags)).toEqual([A.pk, B.pk, D.pk]);
+    // A list naming it, but no newer than the one it was stopped over: still stopped.
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
+    t.relays.outbox.set(R[2]!, [relayList([['r', X]], NOW - 200)]);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(Object.keys(JSON.parse(t.store.get(stoppedKey(me.pk))!))).toEqual([`${X}/`]);
+  });
+
+  it('in one read: a list newer than the stop names X, a newer one still doesn’t: X is asked in that same read, and B is kept', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 300)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(R[1]!, [relayList([['r', W], ['r', X]], NOW - 100)]);
+    t.relays.by.set(X, [follows([A, B], NOW - 100)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.sent[0]!.event.tags)).toEqual([A.pk, B.pk, C.pk]);
+  });
+
+  it('storage won’t take checking a stopped relay again (a newer list names it): refused, nothing sent', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 300)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 50)]);
+    t.relays.outbox.set(R[1]!, [relayList([['r', W], ['r', X]], NOW - 100)]);
+    const set = t.store.set.bind(t.store);
+    t.store.set = (k: string, v: string) => { if (k === stoppedKey(me.pk)) throw new Error('full'); return set(k, v); };
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(NO_STORAGE);
+    expect(t.sent).toHaveLength(0);
+  });
+
+  it('Stop checking is checked again when confirmed: a Follow under way (busy), the relay now in the newest list, or another account: nothing changed, and said', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    let during: Promise<boolean> | null = null;
+    const t = tv({ phone: async (tpl) => { during ??= t.app.stopCheckingRelay(t.app.pairing, X); await during; return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 300)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, []);
+    t.relays.by.set(X, [follows([A], NOW - 500)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(await during).toBe(false);
+    expect(t.app.toasts.map((x) => x.text)).toContain(FOLLOW_IN_PROGRESS);
+    expect(FOLLOW_IN_PROGRESS).toBe('A follow is in progress; try again when it’s done');
+    expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
+    // A Follow meanwhile saved a relay list naming X: refused at confirm.
+    t.relays.allOutbox([relayList([['r', W], ['r', X, 'read']], NOW - 100)]);
+    await t.app.prepareFollow(D.pk, 'follow', t.app.pairing);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(false);
+    expect(t.app.toasts.map((x) => x.text)).toContain('x.example.org is in your current relay list now, so it’s still checked');
+    expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
+    expect(t.store.get(stoppedKey(me.pk))).toBeUndefined();
+    // Another account (or none) by then: refused.
+    expect(await t.app.stopCheckingRelay('someone else', 'wss://z.example.org')).toBe(false);
+    expect(t.app.toasts.map((x) => x.text)).toContain(ACCOUNTS_CHANGED);
   });
 
   it('a relay no current list names that wants a log-in: refused, and Stop checking may be offered (why: auth)', async () => {
@@ -779,10 +878,10 @@ describe('Follow and Unfollow', () => {
     expect(t.app.followRelays).toEqual({ stoppable: [`${X}/`], stopped: [] }); // not configured, the signer's, or W (listed)
     const set = t.store.set.bind(t.store);
     t.store.set = (k: string, v: string) => { if (k === stoppedKey(me.pk)) throw new Error('full'); return set(k, v); };
-    expect(t.app.stopCheckingRelay(me.pk, X)).toBe(false);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(false);
     expect(JSON.parse(t.store.get(consultedKey(me.pk))!)).toContain(`${X}/`);
     t.store.set = set;
-    expect(t.app.stopCheckingRelay(me.pk, X)).toBe(true);
+    expect(await t.app.stopCheckingRelay(t.app.pairing, X)).toBe(true);
     expect(t.app.followRelays).toEqual({ stoppable: [], stopped: [`${X}/`] });
     expect(t.app.checkRelayAgain(me.pk, X)).toBe(true);
     expect(t.app.followRelays).toEqual({ stoppable: [`${X}/`], stopped: [] });
@@ -792,7 +891,7 @@ describe('Follow and Unfollow', () => {
   });
 
   it('more than 100 relays to check: the refusal says so and points to Stop checking in Settings', () => {
-    expect(TOO_MANY_NAMED_RELAYS).toBe('Your follow list would be checked on more than 100 relays, so nothing was changed. In Settings, stop checking ones that aren’t in your current relay list');
+    expect(TOO_MANY_NAMED_RELAYS).toBe('More than 100 relays would need checking, so nothing was changed. In Settings, stop checking ones you no longer use');
   });
 
   it('a relay asked before must answer again: X answered its relay list but the read stopped on another relay; X offline next time: refused, never skipped', async () => {

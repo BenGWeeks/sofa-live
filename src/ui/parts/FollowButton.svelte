@@ -45,15 +45,12 @@
    * checking it (asked first). Nothing else changes; no Follow runs.
    */
   function offerToStopChecking(e: RelayRefused, pairing: string | null) {
-    const { relay, pubkey } = e;
+    const { relay } = e;
     app.router.openDialog({
       kind: 'confirm', title: stopCheckingOffer(e), body: STOP_CHECKING_OFFER_BODY, confirmLabel: 'Stop checking…', dismissLabel: 'Close', pairing,
       onConfirm: () => app.router.openDialog({
         kind: 'confirm', title: stopCheckingTitle(relay), body: STOP_CHECKING_BODY, confirmLabel: 'Stop checking', danger: true, pairing,
-        onConfirm: () => {
-          if (app.stopCheckingRelay(pubkey, relay)) app.toast(stoppedChecking(relay));
-          else app.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
-        },
+        onConfirm: () => { void app.stopCheckingRelay(pairing, relay).then((stopped) => { if (stopped) app.toast(stoppedChecking(relay)); }); },
       }),
     });
   }

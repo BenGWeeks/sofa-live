@@ -155,7 +155,7 @@ describe('the Follow button', () => {
     const kept = JSON.parse(store.get(consultedKey(me.pk))!) as string[];
     expect(kept).not.toContain(X);
     expect(kept).toContain(Y);
-    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([X]);
+    expect(Object.keys(JSON.parse(store.get(stoppedKey(me.pk))!))).toEqual([X]);
     expect(signed).toHaveLength(0);
     expect(sent).toHaveLength(0);
     asked.length = 0;
@@ -164,22 +164,29 @@ describe('the Follow button', () => {
     expect(asked).toContain(Y);
   });
 
-  it('Settings: relays that may be stopped (Stop checking…, asked first), and relays not checked (Check again)', async () => {
+  it('Settings: relays that may be stopped (Stop checking…, asked first, checked again when confirmed), and relays you stopped checking (Check again); each list only when it has some', async () => {
     await start();
     const X = 'wss://x.example.org/';
-    store.set(consultedKey(me.pk), JSON.stringify([X, 'wss://relay.example.org/']));
     click($('settings'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Signed in as'));
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(document.body.textContent).not.toContain('Relays you stopped checking');
+    store.set(consultedKey(me.pk), JSON.stringify([X, 'wss://relay.example.org/']));
+    app.router.back(); flushSync(); click($('settings'));
     await vi.waitFor(() => expect(document.body.textContent).toContain('Relays checked for your follow list'));
+    expect(document.body.textContent).toContain('Before each Follow or Unfollow, Sofa Live also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can stop checking any that have gone away.');
     expect($('stop-checking:wss://relay.example.org/')).toBeNull(); // configured: never offered
     click($(`stop-checking:${X}`));
     await vi.waitFor(() => expect(dialogText()).toContain('Stop checking x.example.org?'));
     click(buttonNamed('Stop checking'));
     await vi.waitFor(() => expect($(`check-again:${X}`)).toBeTruthy());
-    expect($(`stop-checking:${X}`)).toBeNull();
-    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([X]);
+    expect(document.body.textContent).toContain('Relays you stopped checking');
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(Object.keys(JSON.parse(store.get(stoppedKey(me.pk))!))).toEqual([X]);
     click($(`check-again:${X}`));
     await vi.waitFor(() => expect($(`stop-checking:${X}`)).toBeTruthy());
-    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual([]);
+    expect(JSON.parse(store.get(stoppedKey(me.pk))!)).toEqual({});
+    expect(document.body.textContent).not.toContain('Relays you stopped checking');
     expect(JSON.parse(store.get(consultedKey(me.pk))!)).toContain(X);
   });
 

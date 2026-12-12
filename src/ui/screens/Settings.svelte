@@ -29,10 +29,10 @@
   const followRelays = $derived(FOLLOWING && pubkey ? app.followRelays : null);
 
   function stopChecking(relay: string) {
-    const who = pubkey, pairing = app.pairing;
+    const pairing = app.pairing;
     app.router.openDialog({
       kind: 'confirm', title: stopCheckingTitle(relay), body: STOP_CHECKING_BODY, confirmLabel: 'Stop checking', danger: true, pairing,
-      onConfirm: () => { if (app.stopCheckingRelay(who, relay)) app.toast(`No longer checking ${shortRelay(relay)}`); else app.toast(SAVE_FAILED, 'error'); },
+      onConfirm: () => { void app.stopCheckingRelay(pairing, relay).then((stopped) => { if (stopped) app.toast(`No longer checking ${shortRelay(relay)}`); }); },
     });
   }
 
@@ -88,23 +88,25 @@
         <p class="relays">{#each app.relays as relay, i (relay)}{#if i}<span class="sep muted">·</span>{/if}<code>{relay}</code>{/each}</p>
       </div>
     </div>
-    {#if followRelays}
+    {#if followRelays?.stoppable.length}
       <div class="item">
         <div>
           <h3>Relays checked for your follow list</h3>
-          <p class="muted small">Before each Follow or Unfollow, every relay your follow list has been found on is checked. These aren’t configured, your signer’s, or in your current relay list, so you can stop checking them.</p>
+          <p class="muted small">Before each Follow or Unfollow, Sofa Live also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can stop checking any that have gone away.</p>
           {#each followRelays.stoppable as relay (relay)}
             <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`stop-checking:${relay}`} onclick={() => stopChecking(relay)}>Stop checking…</button></div>
-          {:else}<p class="muted small">None</p>{/each}
+          {/each}
         </div>
       </div>
+    {/if}
+    {#if followRelays?.stopped.length}
       <div class="item">
         <div>
-          <h3>Relays not checked</h3>
-          <p class="muted small">Relays you chose to stop checking for your follow list. Check one again if it’s back.</p>
+          <h3>Relays you stopped checking</h3>
+          <p class="muted small">Check one again if it’s back.</p>
           {#each followRelays.stopped as relay (relay)}
             <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`check-again:${relay}`} onclick={() => checkAgain(relay)}>Check again</button></div>
-          {:else}<p class="muted small">None</p>{/each}
+          {/each}
         </div>
       </div>
     {/if}

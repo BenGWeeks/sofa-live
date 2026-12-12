@@ -75,10 +75,16 @@ export const CLOCK_UNCHECKED = 'Couldn’t check this TV’s clock against the r
 export const RELAYS_CHANGED = 'Your relays changed while this was under way, so nothing was sent. Try again';
 /** Where the relays asked for a person's lists are kept (normal form), so a refused change never asks fewer next time. */
 export const consultedKey = (pubkey: string): string => `sofa-live:follow-relays:${pubkey}`;
-/** Relays the person chose to stop checking (normal form): not asked unless configured, the signer's, or named by the newest relay list. */
+/**
+ * Relays the person chose to stop checking (normal form), each with the date of the relay list
+ * the choice was made over: not asked unless configured, the signer's, or named by the newest
+ * relay list; checked again for good once a relay list of theirs newer than that names it.
+ */
 export const stoppedKey = (pubkey: string): string => `sofa-live:follow-relays-stopped:${pubkey}`;
 export const KEPT_FOR_NEXT = 'Couldn’t send your last change yet; it’s kept and will be included next time';
-export const TOO_MANY_NAMED_RELAYS = 'Your follow list would be checked on more than 100 relays, so nothing was changed. In Settings, stop checking ones that aren’t in your current relay list';
+export const TOO_MANY_NAMED_RELAYS = 'More than 100 relays would need checking, so nothing was changed. In Settings, stop checking ones you no longer use';
+export const FOLLOW_IN_PROGRESS = 'A follow is in progress; try again when it’s done';
+export const stillListed = (relay: string): string => `${shortRelay(relay)} is in your current relay list now, so it’s still checked`;
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
 export const NOTHING_TO_CHANGE = 'There’s nothing to change in your follow list';
 export const PHONE_REFUSED = 'Your phone didn’t sign it, so nothing was changed. If it keeps refusing, sign out and sign in again on your phone';
@@ -234,6 +240,7 @@ export class FollowEditor {
    */
   see(kind: number, pubkey: string, e: Event): void {
     if (e.kind !== kind || e.pubkey !== pubkey || !this.#host.verify(e)) return;
+    if (kind === RELAY_LIST_KIND) { try { this.#unstop(pubkey, e); } catch { /* the next read does it, or refuses (NO_STORAGE) */ } }
     const key = `${kind}:${pubkey}`;
     const list = this.#unwritten.get(key) ?? [];
     if (list.some((x) => x.id === e.id)) return;
@@ -405,7 +412,7 @@ export class FollowEditor {
     let saved: Known | null;
     try { saved = this.known(RELAY_LIST_KIND, pk); } catch { throw new FollowRefused(NO_STORAGE); }
     const consulted = this.#kept(consultedKey(pk)); // every relay asked for this person before (only grows; Stop checking takes one out)
-    const stopped = new Set(this.#kept(stoppedKey(pk)));
+    let stopped = new Set(this.#stopped(pk).keys());
     // The relay list: from all of them, then from the relays each list seen names (and so on).
     let rk: Known | null = saved;
     let writes: string[] = [];
@@ -427,9 +434,12 @@ export class FollowEditor {
       for (const r of reads) if (r.reached) reached.add(r.relay);
       rl.push(...reads);
       rk = await this.#knownWritten(RELAY_LIST_KIND, pk);
-      // A stopped relay configured, the signer's, or named by the newest relay list again: checked again, for good.
-      const back = [...stopped].filter((r) => listed().has(r));
-      if (back.length) { this.#keep(stoppedKey(pk), [], back); for (const r of back) stopped.delete(r); }
+      // A stopped relay named by a relay list of theirs newer than the one it was stopped over: checked again, for good.
+      // (Done as each arrived, in see; again here, so storage that wouldn't take it refuses.)
+      for (const r of reads) for (const e of r.events) {
+        if (e.kind === RELAY_LIST_KIND && e.pubkey === pk && this.#host.verify(e)) this.#unstop(pk, e);
+      }
+      stopped = new Set(this.#stopped(pk).keys());
       this.#noDrops(rl, RELAY_LIST_KIND);
       writes = this.#writes(rk);
       // Every relay list seen (checked, theirs), not only the newest: a relay one names may hold their newest follow list.
@@ -475,22 +485,87 @@ export class FollowEditor {
     } catch { throw new FollowRefused(NO_STORAGE); }
   }
 
+  /** The relays stopped for `pubkey`, each with the date of the relay list it was stopped over. NO_STORAGE if unreadable. */
+  #stopped(pubkey: string): Map<string, number> {
+    let raw: string | null;
+    try { raw = this.#host.storage.getItem(stoppedKey(pubkey)); } catch { throw new FollowRefused(NO_STORAGE); }
+    if (raw === null) return new Map();
+    let v: unknown;
+    try { v = JSON.parse(raw); } catch { throw new FollowRefused(NO_STORAGE); }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new FollowRefused(NO_STORAGE);
+    const out = new Map<string, number>();
+    for (const [r, at] of Object.entries(v)) {
+      if (typeof at !== 'number' || !Number.isFinite(at)) throw new FollowRefused(NO_STORAGE);
+      try { out.set(normalizeURL(r), at); } catch { throw new FollowRefused(NO_STORAGE); }
+    }
+    return out;
+  }
+
+  /** Keep the stopped relays (read back): NO_STORAGE if storage won't. */
+  #saveStopped(pubkey: string, stopped: Map<string, number>): void {
+    const value = JSON.stringify(Object.fromEntries(stopped));
+    try {
+      this.#host.storage.setItem(stoppedKey(pubkey), value);
+      if (this.#host.storage.getItem(stoppedKey(pubkey)) !== value) throw new Error('not kept');
+    } catch { throw new FollowRefused(NO_STORAGE); }
+  }
+
   /**
-   * The person chose to stop checking `relay` (never offered for one configured, the signer's,
-   * or in the newest relay list): stopped first, then forgotten, so a failed write never leaves
-   * it neither. Not asked again unless one of those names it. False if storage won't keep it.
+   * A relay list of theirs (checked) names stopped relays, and is newer than the list each was
+   * stopped over: they are checked again, for good (in this one step, so no stop can come
+   * between seeing it and this). Returns those. NO_STORAGE if storage won't keep it.
    */
-  stopChecking(pubkey: string, relay: string): boolean {
+  #unstop(pubkey: string, list: Event): string[] {
+    const stopped = this.#stopped(pubkey);
+    if (!stopped.size) return [];
+    const back = namedRelays(list).filter((r) => stopped.has(r) && list.created_at > stopped.get(r)!);
+    if (!back.length) return [];
+    for (const r of back) stopped.delete(r);
+    this.#saveStopped(pubkey, stopped);
+    this.#keep(consultedKey(pubkey), back);
+    return back;
+  }
+
+  /**
+   * The person confirmed stopping checking `relay` (offered only for one not configured, the
+   * signer's, or named by the newest relay list). Checked again now: the same account still
+   * active (`pairing`), still none of those, and no Follow of theirs under way (else 'busy',
+   * nothing changed; the lock is only taken if free, so nothing can change while waiting). Stopped first (with the date of the relay list it is stopped over), then
+   * forgotten, so a failed write never leaves it neither.
+   */
+  async stopChecking(pairing: string | null, relay: string): Promise<'stopped' | 'changed' | 'listed' | 'busy' | 'failed'> {
+    const account = this.#host.accountFor(pairing);
+    if (!account?.session) return 'changed';
+    const pk = account.pubkey;
     let r: string;
-    try { r = normalizeURL(relay); } catch { return false; }
-    try { this.#keep(stoppedKey(pubkey), [r]); this.#keep(consultedKey(pubkey), [], [r]); return true; } catch { return false; }
+    try { r = normalizeURL(relay); } catch { return 'failed'; }
+    const work = (): 'stopped' | 'changed' | 'listed' | 'failed' => {
+      try {
+        const k = this.known(RELAY_LIST_KIND, pk);
+        const listed = uniqueRelays(this.#host.relays(), account.session!.bunker.relays, namedRelays(k?.list ?? null));
+        if (listed.includes(r)) return 'listed';
+        const stopped = this.#stopped(pk);
+        stopped.set(r, Math.min(this.#host.now(), k?.list.created_at ?? 0));
+        this.#saveStopped(pk, stopped);
+        this.#keep(consultedKey(pk), [], [r]);
+        return 'stopped';
+      } catch { return 'failed'; }
+    };
+    if (!this.#locks) return work();
+    return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'stopped' | 'changed' | 'listed' | 'busy' | 'failed';
   }
 
   /** Check `relay` again (Settings): no longer stopped, and asked from the next change on. False if storage won't keep it. */
   checkAgain(pubkey: string, relay: string): boolean {
     let r: string;
     try { r = normalizeURL(relay); } catch { return false; }
-    try { this.#keep(consultedKey(pubkey), [r]); this.#keep(stoppedKey(pubkey), [], [r]); return true; } catch { return false; }
+    try {
+      this.#keep(consultedKey(pubkey), [r]);
+      const stopped = this.#stopped(pubkey);
+      stopped.delete(r);
+      this.#saveStopped(pubkey, stopped);
+      return true;
+    } catch { return false; }
   }
 
   /**
@@ -500,9 +575,10 @@ export class FollowEditor {
   relaysChecked(pubkey: string, signerRelays: string[]): { stoppable: string[]; stopped: string[] } | null {
     try {
       const listed = new Set(uniqueRelays(this.#host.relays(), signerRelays, namedRelays(this.known(RELAY_LIST_KIND, pubkey)?.list ?? null)));
-      return { stoppable: this.#kept(consultedKey(pubkey)).filter((r) => !listed.has(r)), stopped: this.#kept(stoppedKey(pubkey)) };
+      return { stoppable: this.#kept(consultedKey(pubkey)).filter((r) => !listed.has(r)), stopped: [...this.#stopped(pubkey).keys()] };
     } catch { return null; }
   }
+
 
   /**
    * Step one: read, and work out the change from K (to show in the confirmation). Nothing is
