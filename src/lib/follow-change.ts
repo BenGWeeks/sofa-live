@@ -125,6 +125,8 @@ export interface Skipped { relay: string; why: 'unreachable' | 'auth' }
 export const skippedRelay = (s: Skipped): string => `Skipped ${shortRelay(s.relay)}: ${s.why === 'auth' ? 'it wants a log-in' : 'it couldn’t be reached'} and you chose to skip it.`;
 /** The old Stop record (an earlier version): its relays go back to those checked, and it goes. */
 const legacyStoppedKey = (pubkey: string): string => `sofa-live:follow-relays-stopped:${pubkey}`;
+/** Every account that has had a relay skipped when down (so a change of configuration reaches its skips, signed in or not). */
+export const SKIPS_FOR_KEY = 'sofa-live:follow-skips-for';
 export const relaySilent = (relay: string): string => `The relay ${named(relay)} didn’t answer, so nothing was changed. Try again later`;
 export const relayUnreadable = (relay: string, kind: number): string =>
   `The relay ${named(relay)} sent a ${kind === RELAY_LIST_KIND ? 'relay' : 'follow'} list this TV couldn’t read, so nothing was changed`;
@@ -436,7 +438,7 @@ export class FollowEditor {
    */
   async #read(account: Paired, signal: AbortSignal, earlier: string[] = []): Promise<Read> {
     // However it ends (refused, stopped, failed), skips that no longer hold are ended.
-    try { return await this.#readAll(account, signal, earlier); } finally { this.#endStaleSkips(account); }
+    try { return await this.#readAll(account, signal, earlier); } finally { this.#endStaleSkips(account.pubkey, account.session.bunker.relays); }
   }
 
   async #readAll(account: Paired, signal: AbortSignal, earlier: string[]): Promise<Read> {
@@ -550,6 +552,14 @@ export class FollowEditor {
 
   /** Keep `skips` (read back): NO_STORAGE if storage won't. */
   #putSkips(pubkey: string, skips: Skips): void {
+    const known = this.#skipsFor();
+    if (skips.size && !known.includes(pubkey)) {
+      const list = JSON.stringify([...known, pubkey]);
+      try {
+        this.#host.storage.setItem(SKIPS_FOR_KEY, list);
+        if (this.#host.storage.getItem(SKIPS_FOR_KEY) !== list) throw new Error('not kept');
+      } catch { throw new FollowRefused(NO_STORAGE); }
+    }
     const value = JSON.stringify([...skips].map(([relay, after]) => ({ relay, after })));
     try {
       this.#host.storage.setItem(toleratedKey(pubkey), value);
@@ -580,8 +590,28 @@ export class FollowEditor {
   }
 
   /** #skipsNow, as best it can (a way out of a read or a change: what went wrong there is what's told). */
-  #endStaleSkips(account: Paired): void {
-    try { this.#skipsNow(account.pubkey, account.session.bunker.relays); } catch { /* the next check refuses */ }
+  #endStaleSkips(pubkey: string, signer: string[]): void {
+    try { this.#skipsNow(pubkey, signer); } catch { /* the next check refuses */ }
+  }
+
+  /**
+   * The configuration, or an account's signer relays, changed (or may have): every account's skips
+   * that no longer hold end now, before anything else can happen (as best it can: each read checks
+   * again). `accounts`: those stored, with their signer's relays; any other that has had a skip is
+   * checked against the configuration and its newest relay list.
+   */
+  endStaleSkipsEverywhere(accounts: { pubkey: string; signer: string[] }[]): void {
+    const all = new Map(accounts.map((a) => [a.pubkey, a.signer]));
+    for (const pk of this.#skipsFor()) if (!all.has(pk)) all.set(pk, []);
+    for (const [pk, signer] of all) this.#endStaleSkips(pk, signer);
+  }
+
+  /** The accounts that have had a skip (SKIPS_FOR_KEY); none if unreadable. */
+  #skipsFor(): string[] {
+    try {
+      const v: unknown = JSON.parse(this.#host.storage.getItem(SKIPS_FOR_KEY) ?? '[]');
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
   }
 
   /** An earlier version's Stop record (a list, or a map by relay): its relays are checked again, and it goes. NO_STORAGE if storage won't. */
@@ -639,8 +669,10 @@ export class FollowEditor {
         return 'skipping';
       } catch { return 'failed'; }
     };
-    if (!this.#locks) return work();
-    return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'skipping' | 'changed' | 'listed' | 'busy' | 'failed';
+    try {
+      if (!this.#locks) return work();
+      return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'skipping' | 'changed' | 'listed' | 'busy' | 'failed';
+    } finally { this.#endStaleSkips(pk, first.session.bunker.relays); } // however it ends (busy too)
   }
 
   /** Always wait for `relay` again (Settings): no longer skipped when down. Under the follow lock, only if free (else 'busy'). */
@@ -659,8 +691,10 @@ export class FollowEditor {
         return 'waiting';
       } catch { return 'failed'; }
     };
-    if (!this.#locks) return work();
-    return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'waiting' | 'changed' | 'busy' | 'failed';
+    try {
+      if (!this.#locks) return work();
+      return await this.#locks.request(`sofa-live-follow:${pk}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => (lock ? work() : 'busy')) as 'waiting' | 'changed' | 'busy' | 'failed';
+    } finally { this.#endStaleSkips(pk, first.session?.bunker.relays ?? []); } // however it ends (busy too)
   }
 
   /**
@@ -699,7 +733,7 @@ export class FollowEditor {
       return { pubkey, action, pairing, base, tags, resend: !tags && resendable(known, pubkey), count: followCount(base), readFrom, skipped };
     } finally {
       stop.done();
-      this.#endStaleSkips(account); // however it ends
+      this.#endStaleSkips(account.pubkey, account.session.bunker.relays); // however it ends
     }
   }
 
@@ -733,11 +767,14 @@ export class FollowEditor {
     try {
       const run = await this.#locks!.request(`sofa-live-follow:${account.pubkey}`, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
         if (!lock) throw new FollowRefused(BUSY);
-        // However it ends (refused, stopped, failed, sent), skips that no longer hold are ended.
-        try { return await this.#commitHeld(plan, account, stop.signal); } finally { this.#endStaleSkips(account); }
+        return await this.#commitHeld(plan, account, stop.signal);
       });
       return run as FollowDone;
-    } finally { stop.done(); }
+    } finally {
+      stop.done();
+      // However it ends (busy, refused, stopped, failed, sent), skips that no longer hold are ended.
+      this.#endStaleSkips(account.pubkey, account.session.bunker.relays);
+    }
   }
 
   /**

@@ -112,8 +112,9 @@ the app's connection in your signer app), then tell us.
   the change; an earlier version's Stop record is turned back into relays asked; none is skipped,
   except one the person chose to skip when down (confirmed under the follow lock, offered only for an
   unreachable or log-in relay no current list, configuration or signer names, and ended for good,
-  by the one check every use (and every write) of it goes through, before any refusal and however a
-  read, question or change ends (a question's skips checked again after its clock check), "names"
+  by the one check every use (and every write) of it goes through, before any refusal, the moment the
+  configuration or a stored account's signer relays change (every account with a skip), and however a
+  read, question or change ends (busy too) (a question's skips checked again after its clock check), "names"
   meaning any `r` entry at that normal address, whatever its marker or host, once configuration, the signer,
   the newest relay list, or any relay list of theirs sorting after the one kept when it was chosen names it), and only if it never connects in that read or wants a log-in, and still
   no current list, configuration or signer names it) must answer both reads in full, at the one normal address it is then

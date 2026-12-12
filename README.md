@@ -202,7 +202,9 @@ The steps:
    the newest relay list this TV kept when you chose it. It ends for good, at once, whenever
    anything checks it (a relay list arriving, each read's start and rounds, the last check of a
    read, before adopting and before each send, Skip when down, Always wait for it, Settings, and
-   however a read, a question or a change ends: refused, stopped or failed; a question whose
+   whenever this TV's configuration or a stored account (its signer's relays) changes, for every
+   account that has had a skip, signed in or not, with no Follow running; and however a read, a
+   question or a change ends: refused as busy, stopped or failed; a question whose
    skips no longer hold once its clock check is done is refused, "relays changed"), and before
    any refusal or answer, if the relay is configured, your signer's, named by the newest relay list kept, or
    named by any of your relay lists that sorts after the one it was chosen against (by date, then

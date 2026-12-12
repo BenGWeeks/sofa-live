@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, SKIP_CONFIRM_LABEL, ALWAYS_WAIT_LABEL, alwaysWaiting, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, type Skipped, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, SKIPS_FOR_KEY, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, SKIP_CONFIRM_LABEL, ALWAYS_WAIT_LABEL, alwaysWaiting, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, type Skipped, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -143,7 +143,13 @@ const accountOf = ({ pubkey, pairedAt, session, approvedAt }: Account): Account 
 export class LiveApp {
   router = new Router();
   /** The server's config; null until it has been read (and then no relay is contacted). */
-  config = $state<ServerConfig | null>(null);
+  #serverConfig = $state<ServerConfig | null>(null);
+  /** The server's config (its relays). A change ends, at once, every skip (when down) a relay it names had. */
+  get config(): ServerConfig | null { return this.#serverConfig; }
+  set config(next: ServerConfig | null) {
+    this.#serverConfig = next;
+    this.#skipsMayHaveEnded();
+  }
   /** The config couldn't be read: CONFIG_FAILED, with Retry. */
   configError = $state('');
   streams = $state<LiveStream[]>([]);
@@ -546,7 +552,8 @@ export class LiveApp {
       // Counted first: a change that then fails only makes open questions ask again.
       if (!bumpAccountsRev(this.storage)) return 'not-saved';
       if (!saveAccounts(this.storage, next.list)) return 'not-saved';
-      if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); return 'not-saved'; }
+      if (!saveAccount(this.storage, next.active)) { saveAccounts(this.storage, list); this.#skipsMayHaveEnded(); return 'not-saved'; }
+      this.#skipsMayHaveEnded(); // an account (its signer's relays) may be new
       this.#take(next.active);
       this.accounts = next.list;
       return 'done';
@@ -823,6 +830,15 @@ export class LiveApp {
 
   #relaysRev = $state(0);
   /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
+  /** The configuration or a stored account changed: skips (when down) that no longer hold end now, for every account. */
+  #skipsMayHaveEnded(): void {
+    if (!this.#follow) return; // (not yet made: nothing has been read)
+    const accounts: { pubkey: string; signer: string[] }[] = [];
+    try { for (const a of [...loadAccounts(this.storage), loadAccount(this.storage)]) if (a) accounts.push({ pubkey: a.pubkey, signer: a.session?.bunker.relays ?? [] }); } catch { /* each read checks again */ }
+    this.#follow.endStaleSkipsEverywhere(accounts);
+    this.#relaysRev++;
+  }
+
   get followRelays(): { skippable: string[]; skipped: string[] } | null {
     void this.#relaysRev;
     const account = this.account;

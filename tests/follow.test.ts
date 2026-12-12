@@ -15,7 +15,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
-  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, FOLLOW_IN_PROGRESS, ACCOUNTS_CHANGED, consultedKey, RelayRefused, toleratedKey, skippedRelay, relaySilent, relayUnreachable, relayUnreadable, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, FOLLOW_IN_PROGRESS, ACCOUNTS_CHANGED, consultedKey, RelayRefused, toleratedKey, SKIPS_FOR_KEY, skippedRelay, relaySilent, relayUnreachable, relayUnreadable, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
@@ -1287,6 +1287,55 @@ describe('Follow and Unfollow', () => {
       else await expect(pending).rejects.toThrow();
       expect(skippedNow(t)).toEqual([]);
     }
+  });
+
+  it('skips end when they stop holding even if the follow lock is busy: a change refused as busy, Skip when down and Always wait for it (busy) each end one now named by the newest relay list kept (by another window)', async () => {
+    const X = 'wss://x.example.org', Y = 'wss://y.example.org', W = 'wss://w.example.org';
+    for (const how of ['commit', 'skip', 'wait'] as const) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify([`${X}/`]));
+      const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+      let release!: () => void;
+      const held = t.locks!.request(`sofa-live-follow:${me.pk}`, { mode: 'exclusive' }, () => new Promise<void>((r) => { release = r; }));
+      // Another window keeps a newer relay list naming X (nothing here sees it arrive).
+      saveKnown(t.app.storage, 10002, me.pk, observeKnown(null, relayList([['r', W], ['r', X, 'read']], NOW - 100))!, () => true);
+      expect(skippedNow(t)).toEqual([`${X}/`]);
+      if (how === 'commit') await expect(t.app.commitFollow(plan)).rejects.toThrow(BUSY);
+      else if (how === 'skip') expect(await t.app.skipRelayWhenDown(t.app.pairing, Y)).toBe(false);
+      else expect(await t.app.alwaysWaitFor(t.app.pairing, Y)).toBe(false);
+      expect(skippedNow(t)).toEqual([]);
+      release();
+      await held;
+    }
+  });
+
+  it('configuring a skipped relay ends its skip at once, no Follow running, for every account that has had one (signed in or not); a signer’s relays learned at sign-in do too', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 100)]);
+    t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+    t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    expect(await t.app.skipRelayWhenDown(t.app.pairing, X)).toBe(true);
+    t.store.set(toleratedKey(host.pk), JSON.stringify([`${X}/`])); // another account's, not signed in here
+    t.store.set(SKIPS_FOR_KEY, JSON.stringify([...JSON.parse(t.store.get(SKIPS_FOR_KEY)!), host.pk]));
+    const asked = t.relays.asked.length;
+    t.app.config = { ...t.app.config!, relays: [...R, X] };
+    expect(t.relays.asked.length).toBe(asked); // nothing read
+    expect(skippedNow(t)).toEqual([]);
+    expect(JSON.parse(t.store.get(toleratedKey(host.pk))!)).toEqual([]);
+    t.app.config = { ...t.app.config!, relays: R };
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+    // Skipped again; then signed in again with a pairing whose signer uses X.
+    expect(await t.app.skipRelayWhenDown(t.app.pairing, X)).toBe(true);
+    expect(skippedNow(t)).toEqual([`${X}/`]);
+    expect(await t.app.signIn({ ...ME, session: { ...ME.session!, bunker: { ...ME.session!.bunker, relays: [SIGNER_RELAY, X] } } } as Parameters<typeof t.app.signIn>[0])).toBe(true);
+    expect(skippedNow(t)).toEqual([]);
   });
 
   it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
