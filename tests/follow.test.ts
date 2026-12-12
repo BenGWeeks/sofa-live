@@ -765,7 +765,7 @@ describe('Follow and Unfollow', () => {
     t.relays.outbox.set(X, { closed: 'auth-required: members only' });
     const e = await change(t, C.pk, 'follow').catch((x: unknown) => x as RelayRefused);
     expect(e).toBeInstanceOf(RelayRefused);
-    expect([e.message, (e as RelayRefused).why, (e as RelayRefused).stoppable]).toEqual([writeRelayAuth(X), 'auth', true]);
+    expect([(e as RelayRefused).message, (e as RelayRefused).why, (e as RelayRefused).stoppable]).toEqual([writeRelayAuth(X), 'auth', true]);
   });
 
   it('Stop checking writes "stopped" first: storage refusing it changes nothing (still checked); Check again undoes it; Settings lists only relays that may be stopped', async () => {
