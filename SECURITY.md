@@ -104,9 +104,11 @@ the app's connection in your signer app), then tell us.
   other people, each within 10 minutes of this TV's clock (else refused). It is never dated past that,
   except one second after a list dated later; anything more than 10 minutes past it is refused, checked
   again just before sending (then never later than it, or one second after the list replaced). Every
-  relay read (configured, the signer's, every relay K's saved relay list names, and every relay any
-  relay list seen names, whatever its marker; the set only grows while a change is under way; only a
-  relay named just by older lists that can't be reached at all is skipped, and said) must answer both reads in full, at the one normal address it is then
+  relay read (configured, the signer's, every relay asked for the account before (kept, and let go of
+  only after a change it answered in full, unnamed by any current list), every relay K's saved relay
+  list names, and every relay any relay list seen names, whatever its marker; at most 100, counted
+  before any is asked; the set only grows while a change is under way; only a relay named just by
+  older lists that never connected in the change is skipped, and said) must answer both reads in full, at the one normal address it is then
   sent to; one that doesn't is asked once more, then the change is refused, naming it. Anything a
   relay sent that couldn't be read, on any attempt (their list with a bad signature too), refuses it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and

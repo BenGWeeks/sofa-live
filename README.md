@@ -157,23 +157,30 @@ The steps:
    - **The configured relays** (this TV's own) and **your signer's relays** (from your
      pairing): where Sofa reads and sends, and where your phone's apps are likely to have put
      your lists.
+   - **Every relay asked for your lists before**, kept on this TV for each account
+     (`sofa-live:follow-relays:<pubkey>`): kept before a relay is asked, so a change that is
+     refused never asks fewer next time. One is let go of only once a change has gone through
+     with it answering both questions in full (or skipped, below), and no current list names
+     it (not the newest relay list, not this TV's or your signer's).
    - **Every relay your relay lists (NIP-65, kind 10002) name**: K's relay list as saved on
      this TV (asked from the start), and every relay list with your signature a relay sends in
      this read, newer or older (their relays asked in turn): where other apps may have put your
      follow list. Every `r` entry counts, whatever its marker (read, write or none). An entry
      this TV won't use (`ws://`, a local or IP address, a user name or password, not a relay
      address) is skipped on its own; the rest of that list still counts, however many it names
-     (up to 100 relays in all: more, and nothing is changed). Where the list is *sent* is
+     (up to 100 relays asked in all, by one change, counted before any is asked: more, and
+     nothing is changed). Where the list is *sent* is
      stricter (step 2 and step 8).
 
    **The relays asked only grow** while a change is under way: every relay an earlier read of
    it asked (for the question, before signing, before sending) is asked again, and every relay
    asked for your relay list is asked for your follow list too, even if a newer relay list no
-   longer names it. One exception: a relay named **only** by older relay lists (not the newest,
-   not K's as saved, not this TV's or your signer's) that can't be reached at all, even asked
-   again, is skipped, and the question says so ("Skipped <relay>: it couldn't be reached and
-   isn't in your current relay list."). One that connects but doesn't answer in full still
-   stops the change.
+   longer names it. One exception: a relay named **only** by older relay lists, or asked
+   before and no longer named (not the newest, not K's as saved, not this TV's or your
+   signer's), that has **never connected** in this change (for either question, on any
+   attempt, in any of its reads) is skipped, and the question says so ("Skipped <relay>: it
+   couldn't be reached and isn't in your current relay list."). One that connected at all, then
+   didn't answer in full, stops the change ("didn't answer").
 
    Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
    `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,
@@ -227,7 +234,8 @@ The steps:
    note dated ahead, can't decide it. Things seen this session (live streams, chat) are enough
    if that median is within a minute of this TV's clock; otherwise the configured relays are
    asked for notes (kind 1) too: up to 100 from each, each person counted once, so one busy
-   person can't crowd out the others. Fewer than three people: "Couldn't check this TV's clock against the relays"
+   person can't crowd out the others; with fewer than three people, each relay is asked once
+   more, for up to 100 notes older than the oldest it sent. Still fewer than three people: "Couldn't check this TV's clock against the relays"
    (so a TV more than 10 minutes out is refused). The new list is dated now, but never later
    than the relays' time (a TV a few minutes fast dates it at the relays' time), and always
    one second after K if K is dated later (another device's clock ahead). If that is more than
