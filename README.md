@@ -210,12 +210,12 @@ The steps:
    this TV's clock and no more than 10 minutes after it, must have been seen: a live stream or
    a chat message this session (if within the last minute), or else a few notes (kind 1) the
    configured relays are asked for. None: "Couldn't check this TV's clock against the relays".
-   The new list is dated now, but never more than 1 minute past the newest such note (a TV
-   running up to 10 minutes fast still dates it no more than a minute ahead), and always one
-   second after K if K is dated later (another device's clock ahead). If that would put it more
-   than 1 minute past the newest note, or more than 10 minutes past this TV's clock, it is
-   refused ("Your follow list is dated ahead of this TV's clock"): a list dated in the future
-   could not be replaced by any other app until then. How old K is doesn't matter. A change of this TV's own, unconfirmed and dated more than 10
+   The new list is dated now, but this TV's clock never dates it more than 1 minute past the
+   newest such note (a TV running up to 10 minutes fast still dates it no more than a minute
+   ahead). If K is dated later (another device's clock ahead), it is dated one second after K.
+   If that would put it more than 10 minutes past this TV's clock, it is refused ("Your follow
+   list is dated ahead of this TV's clock"): a list dated far in the future could not be
+   replaced by any other app until then. How old K is doesn't matter. A change of this TV's own, unconfirmed and dated more than 10
    minutes ahead (made while the clock was fast), is never sent again: K goes back, as if every
    relay had refused it.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries

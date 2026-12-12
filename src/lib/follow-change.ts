@@ -22,7 +22,8 @@
  *   configured and signer's relays, one may be when there are three or more. Anything dropped
  *   refuses. The list is sent only to relays whose read finished (the last read before sending).
  * - The clock: a note from someone else dated within 10 minutes of this TV's clock (either way)
- *   must have been seen, and the list is never dated more than a minute past the newest one.
+ *   must have been seen, and this TV's clock never dates the list more than a minute past the
+ *   newest one (K dated later is followed, one second after it, up to 10 minutes ahead).
  * - Delivery: a relay's OK confirms it. Certainly never delivered (refused by every relay it
  *   reached, or a new change that never left): K goes back to what it was. No answer: K stays,
  *   unconfirmed, and the same Follow again sends it again (no new signature).
@@ -364,14 +365,15 @@ export class FollowEditor {
   }
 
   /**
-   * The list to sign: K with the change, dated max(now, K + 1), and never past `latest` (the
-   * clock check's: a minute past the newest note the relays gave); refused if too big, or if K
-   * is dated so far ahead that it would have to be.
+   * The list to sign: K with the change, dated max(K + 1, min(now, `latest`)): this TV's clock
+   * never takes it past `latest` (the clock check's: a minute past the newest note the relays
+   * gave), though K dated later (another device's clock ahead) is followed, one second after it.
+   * Refused if too big, or dated more than MAX_AHEAD_S past this TV's clock.
    */
   #template(base: Event, tags: string[][], pubkey: string, latest = Infinity): EventTemplate {
     const now = this.#host.now();
     const template = followListTemplate(base, tags, Math.min(now, latest));
-    if (template.created_at > now + MAX_AHEAD_S || template.created_at > latest) throw new FollowRefused(FUTURE_DATED);
+    if (template.created_at > now + MAX_AHEAD_S) throw new FollowRefused(FUTURE_DATED);
     if (!fitsPhoneSigning(template, pubkey)) throw new FollowRefused(TOO_BIG);
     return template;
   }

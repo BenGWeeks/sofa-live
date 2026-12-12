@@ -1663,12 +1663,18 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(u.asked[0]!.created_at).toBe(NOW + 55);
   });
 
-  it('K dated more than a minute past the relays’ newest note (another app’s clock ahead): refused, nothing signed', async () => {
+  it('K dated past the relays’ newest note (another device’s clock ahead): 2 minutes, dated one second after it; 11 minutes, refused, nothing signed', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW + 120)]);
-    await expect(change(t, C.pk, 'follow')).rejects.toThrow(FUTURE_DATED);
-    expect(t.asked).toHaveLength(0);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.created_at).toBe(NOW + 121);
+    const u = tv();
+    await u.app.start();
+    u.relays.all([follows([A], NOW + 660)]);
+    await expect(change(u, C.pk, 'follow')).rejects.toThrow(FUTURE_DATED);
+    expect(u.asked).toHaveLength(0);
+    expect(u.sent).toHaveLength(0);
   });
 
   it('something from someone else checked this session within the hour (a live stream): no question asked', async () => {

@@ -102,9 +102,10 @@ the app's connection in your signer app), then tell us.
   public `wss://`; a bare host is taken as `wss://`) refuses the change rather than being left out. The
   TV's own clock is trusted only within 10 minutes of the relays' (something from someone else, dated
   no more than 10 minutes either side of it, must have been seen, else the relays are asked for
-  one), and a new list is never dated more than a minute past the newest such note. A relay that was
-  reached but didn't finish its answer refuses the change (it may hold a newer list); one that
-  couldn't be reached isn't sent the list.
+  one). This TV's clock never dates a new list more than a minute past the newest such note; a list
+  dated later (another device's clock ahead) is followed one second after it, up to 10 minutes past
+  this TV's clock. A relay that was reached but didn't finish its answer refuses the change (it may
+  hold a newer list); one that couldn't be reached isn't sent the list.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and
   `GET /api/config` (the relay list) and nothing else, and fetches nothing itself. It refuses any Host
   header but its own, for files as well as the API. The API also needs the page's own Origin (if one is
