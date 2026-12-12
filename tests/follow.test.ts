@@ -15,7 +15,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, LiveApp, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
-  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, relaySilent, relayUnreachable, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
+  NOT_SENT, NotAllowed, NOTHING_TO_CHANGE, REJECTED, RELAYS_CHANGED, relayNotUsed, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, relaySilent, relayUnreachable, relayUnreadable, skippedRelay, TOO_MANY_NAMED_RELAYS, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
 } from '../src/lib/app.svelte.ts';
 import {
   adoptKnown, changedTags, coversRelays, MAX_CHAIN, waiting, fitsPhoneSigning, followListTemplate, knownKey, listAge, loadKnown, MAX_WRITE_RELAYS, mayGo, newestFollowList, observeKnown, sameTags, saveKnown, settleKnown,
@@ -383,8 +383,9 @@ describe('Follow and Unfollow', () => {
     expect(plan.base.id).toBe(newest.id);
     expect(t.asked).toHaveLength(0); // nothing asked before the confirmation
     expect(await t.app.commitFollow(plan)).toBe('followed');
-    expect(new Set(t.relays.outboxAsked)).toEqual(new Set([...ALL, 'wss://mine.example.org'])); // its relay list asked of the relays it names too
-    expect(new Set(t.relays.asked)).toEqual(new Set([...ALL, 'wss://mine.example.org']));
+    // Its relay list asked of every relay it names too (a read relay as well), and the follow list of each; sent only where it writes.
+    expect(new Set(t.relays.outboxAsked)).toEqual(new Set([...ALL, 'wss://mine.example.org', 'wss://read-only.example.org']));
+    expect(new Set(t.relays.asked)).toEqual(new Set([...ALL, 'wss://mine.example.org', 'wss://read-only.example.org']));
     expect(t.asked).toEqual([{ kind: 3, created_at: NOW, tags: [...RICH_TAGS, ['p', host.pk]], content: RELAY_JSON }]);
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]!.relays).toEqual([...R, 'wss://mine.example.org']);
@@ -523,6 +524,82 @@ describe('Follow and Unfollow', () => {
     for (const r of [W, Z]) t.relays.by.set(r, [follows([A], NOW - 500)]);
     expect(await change(t, C.pk, 'follow')).toBe('followed');
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+  });
+
+  it('the relays K’s saved relay list names are asked from the start: X (saved) sends a newer relay list naming only Y, and is still asked for the follow list, so B is kept', async () => {
+    const t = tv();
+    await t.app.start();
+    const X = 'wss://x.example.org', Y = 'wss://y.example.org';
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', X]], NOW - 300)]);
+    await t.app.prepareFollow(C.pk, 'follow', t.app.pairing); // K's relay list (saved) names X
+    t.relays.allOutbox([relayList([['r', Y]], NOW - 100)]); // the newer list, from every relay: names only Y
+    t.relays.outbox.set(X, [relayList([['r', Y]], NOW - 100)]);
+    t.relays.by.set(X, [follows([A, B], NOW - 100)]);
+    t.relays.asked = [];
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+    expect(t.relays.asked).toContain(X);
+  });
+
+  it('every r tag of every relay list seen is read, whatever its marker, and whatever else the list holds (a ws:// entry skipped alone, or 21 relays): B is kept', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const many = Array.from({ length: 20 }, (_, i) => ['r', `wss://m${i}.example.org`]);
+    for (const older of [[['r', X], ['r', 'ws://bad.example.org']], [...many, ['r', X]], [['r', X, 'read']]]) {
+      const t = tv();
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.relays.allOutbox([relayList([['r', W]], NOW - 100)]);
+      t.relays.outbox.set(R[2]!, [relayList(older, NOW - 300)]); // an older list
+      t.relays.by.set(X, [follows([A, B], NOW - 100)]);
+      expect(await change(t, C.pk, 'follow')).toBe('followed');
+      expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
+      expect(t.sent[0]!.relays).not.toContain(X); // read, not written to: not one you write to now
+    }
+  });
+
+  it('a relay named only by an older relay list that can’t be reached at all, even asked again, is skipped, and the question says so; one that connects but doesn’t finish still refuses', async () => {
+    const X = 'wss://x.example.org', W = 'wss://w.example.org';
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList([['r', W]], NOW - 100)]);
+    t.relays.outbox.set(R[2]!, [relayList([['r', X]], NOW - 300)]);
+    t.relays.by.set(X, 'down');
+    t.relays.outbox.set(X, 'down');
+    const plan = await t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    expect(plan.skipped).toEqual([`${X}/`]);
+    expect(skippedRelay(plan.skipped[0]!)).toBe('Skipped wss://x.example.org: it couldn’t be reached and isn’t in your current relay list.');
+    expect(await t.app.commitFollow(plan)).toBe('followed');
+    // Reached, but no EOSE (even asked again): refused, naming it.
+    t.relays.outbox.set(X, 'no-eose');
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(relaySilent(X));
+    // In the newest relay list: never skipped.
+    t.relays.outbox.set(X, 'down');
+    t.relays.allOutbox([relayList([['r', W], ['r', X, 'read']], NOW - 50)]);
+    await expect(change(t, D.pk, 'follow')).rejects.toThrow(relayUnreachable(X));
+  });
+
+  it('their list with a bad signature, from any relay: refused, naming it (follow list or relay list)', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.by.set(R[2]!, [{ ...follows([A, B], NOW - 100), content: 'tampered' }]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreadable(R[2]!, 3));
+    expect(t.asked).toHaveLength(0);
+    t.relays.by.set(R[2]!, [follows([A], NOW - 500)]);
+    t.relays.outbox.set(R[1]!, [{ ...relayList([['r', 'wss://w.example.org']]), content: 'tampered' }]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(relayUnreadable(R[1]!, 10002));
+    expect(t.asked).toHaveLength(0);
+  });
+
+  it('relay lists that name more than 100 relays in all: refused, nothing read of the follow list', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    t.relays.allOutbox([relayList(Array.from({ length: MAX_NAMED_RELAYS + 1 }, (_, i) => ['r', `wss://n${i}.example.org`, 'read']))]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(TOO_MANY_NAMED_RELAYS);
+    expect(t.relays.asked).toHaveLength(0);
   });
 
   it('a relay list sent on a first attempt that then ran out of time is kept: the relay it names is read', async () => {
@@ -1821,7 +1898,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(v.sent).toHaveLength(0);
   });
 
-  it('an unconfirmed list dated 30 minutes ahead (made while this TV was that fast): sent again while still fast, refused (the clock); 9 minutes fast, refused and dropped (past the relays’ time); nothing sent', async () => {
+  it('an unconfirmed list dated 30 minutes ahead (made while this TV was that fast): sent again while still fast, refused (the clock); 9 minutes fast, refused (past the relays’ time) but kept; nothing sent', async () => {
     const store = new Map<string, string>(), net = new Relays();
     const made = tv({ store, net, now: NOW + 1800 });
     net.notes = witnesses(NOW + 1800); // (as an older build would have taken it)
@@ -1841,7 +1918,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     await nine.app.start();
     await expect(nine.app.commitFollow(await nine.app.prepareFollow(B.pk, 'follow', nine.app.pairing))).rejects.toThrow(FUTURE_DATED);
     expect(nine.sent).toHaveLength(0);
-    expect(pks(nine.mark()!.tags)).toEqual([A.pk]);
+    expect(pks(nine.mark()!.tags)).toEqual([A.pk, B.pk]); // kept: it may have reached a relay
   });
 
   it('this TV’s clock changed while the phone was signing: the relays’ time is checked again before sending, and a list now too far ahead of it is not sent', async () => {
@@ -1857,7 +1934,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(t.sent).toHaveLength(0);
   });
 
-  it('an unconfirmed list dated 55 s ahead of the relays’ time (by an older build) is never sent again: dropped, back to [A]', async () => {
+  it('an unconfirmed list dated 55 s ahead of the relays’ time (by an older build): not sent again yet, but kept (K), and said so', async () => {
     const store = new Map<string, string>(), net = new Relays();
     const made = tv({ store, net, now: NOW + 55 });
     net.notes = witnesses(NOW + 55);
@@ -1871,9 +1948,27 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     await fixed.app.start();
     const plan = await fixed.app.prepareFollow(B.pk, 'follow', fixed.app.pairing);
     expect(plan.resend).toBe(true);
-    await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
+    await expect(fixed.app.commitFollow(plan)).rejects.toThrow(KEPT_FOR_NEXT);
+    expect(KEPT_FOR_NEXT).toBe('Couldn’t send your last change yet; it’s kept and will be included next time');
     expect(fixed.sent).toHaveLength(0);
-    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk, B.pk]);
+  });
+
+  it('[A, C] sent with no OK, the relays’ time then a second earlier: sending it again is refused but it stays K; Follow D sends [A, C, D]', async () => {
+    const store = new Map<string, string>(), net = new Relays();
+    const made = tv({ store, net });
+    await made.app.start();
+    net.all([follows([A], NOW - 100)]);
+    made.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
+    await expect(change(made, C.pk, 'follow')).rejects.toThrow(MAYBE_SAVED);
+    net.notes = witnesses(NOW - 1);
+    const again = tv({ store, net });
+    await again.app.start();
+    await expect(change(again, C.pk, 'follow')).rejects.toThrow(KEPT_FOR_NEXT);
+    expect(again.sent).toHaveLength(0);
+    expect(await change(again, D.pk, 'follow')).toBe('followed');
+    expect(pks(again.sent[0]!.event.tags)).toEqual([A.pk, C.pk, D.pk]);
+    expect(again.sent[0]!.event.created_at).toBe(NOW + 1);
   });
 
   it('dated by notes from three clocks 9 minutes fast, then this TV’s clock corrected while the phone signed: other people’s notes say now, so it isn’t sent', async () => {
@@ -1938,7 +2033,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(w.relays.notesAsked).toBeGreaterThan(0);
   });
 
-  it('an unconfirmed change dated more than 10 minutes ahead (made while this TV’s clock was fast) is never sent again: dropped, as refused', async () => {
+  it('an unconfirmed change dated more than 10 minutes ahead (made while this TV’s clock was fast) isn’t sent again, but kept (it may have reached a relay); sent once the relays’ time is near it', async () => {
     const store = new Map<string, string>(), net = new Relays();
     const fast = tv({ store, net, now: NOW + 7200 });
     net.notes = witnesses(NOW + 7200);
@@ -1953,7 +2048,13 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
     expect(plan.resend).toBe(true);
     await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
     expect(fixed.sent).toHaveLength(0);
-    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk, B.pk]);
+    await expect(change(fixed, C.pk, 'follow')).rejects.toThrow(FUTURE_DATED); // built on it, so dated after it: too far ahead
+    net.notes = witnesses(NOW + 7200); // two hours on
+    const later = tv({ store, net, now: NOW + 7200 });
+    await later.app.start();
+    expect(await later.app.commitFollow(await later.app.prepareFollow(B.pk, 'follow', later.app.pairing))).toBe('followed');
+    expect(later.sent).toHaveLength(1);
   });
 });
 
@@ -1999,20 +2100,17 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect((await t.app.prepareFollow(D.pk, 'follow', t.app.pairing)).resend).toBe(true);
   });
 
-  it('two changes in a row made while the clock was fast: each, sent again with the clock right, goes back in turn, to the list before both', async () => {
+  it('two changes in a row made while the clock was fast: sent again with the clock right, refused, both kept (K is the second); a new change waits too', async () => {
     const t = await twoUncertain(NOW + 7200);
     const fixed = tv({ store: t.store, net: t.relays });
     t.relays.notes = witnesses();
     await fixed.app.start();
-    for (const who of [C, B]) {
-      const plan = await fixed.app.prepareFollow(who.pk, 'follow', fixed.app.pairing);
-      expect(plan.resend).toBe(true);
-      await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
-    }
-    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    const plan = await fixed.app.prepareFollow(C.pk, 'follow', fixed.app.pairing);
+    expect(plan.resend).toBe(true);
+    await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk, B.pk, C.pk]);
+    await expect(change(fixed, D.pk, 'follow')).rejects.toThrow(FUTURE_DATED);
     expect(fixed.sent).toHaveLength(0);
-    expect(await change(fixed, D.pk, 'follow')).toBe('followed');
-    expect(pks(fixed.asked[0]!.tags)).toEqual([A.pk, D.pk]);
   });
 
   /** [A] on every relay; Follow each of `who` in turn, each sent with no OK. */
@@ -2026,7 +2124,6 @@ describe('round six: chains and the clock (GPT report f)', () => {
     return t;
   }
   const NINE = Array.from({ length: 9 }, () => person());
-
   it('eight changes waiting for a relay: a ninth is refused before the phone (nothing trimmed, nothing sent), and a list crossing the first still counts', async () => {
     expect(MAX_CHAIN).toBe(8);
     const t = await waitingChanges(NINE.slice(0, 8));
@@ -2041,22 +2138,21 @@ describe('round six: chains and the clock (GPT report f)', () => {
     expect(t.known()!.conflict!.tags).toEqual([['p', A.pk], ['p', D.pk]]); // D kept, as the conflict to settle
   });
 
-  it('eight changes made while the clock was fast: sent again with the clock right, all eight go back, to [A]; then Follow works', async () => {
+  it('eight changes made while the clock was fast: sent again with the clock right, refused, all kept; two hours on, the last is sent', async () => {
     const t = await waitingChanges(NINE.slice(0, 8), NOW + 7200);
     const fixed = tv({ store: t.store, net: t.relays });
     t.relays.notes = witnesses();
     await fixed.app.start();
-    for (const p of NINE.slice(0, 8).reverse()) {
-      const plan = await fixed.app.prepareFollow(p.pk, 'follow', fixed.app.pairing);
-      expect(plan.resend).toBe(true);
-      await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
-    }
-    expect(pks(fixed.mark()!.tags)).toEqual([A.pk]);
+    const plan = await fixed.app.prepareFollow(NINE[7]!.pk, 'follow', fixed.app.pairing);
+    expect(plan.resend).toBe(true);
+    await expect(fixed.app.commitFollow(plan)).rejects.toThrow(FUTURE_DATED);
+    expect(pks(fixed.mark()!.tags)).toEqual([A.pk, ...NINE.slice(0, 8).map((p) => p.pk)]);
     expect(fixed.sent).toHaveLength(0);
-    expect(await change(fixed, D.pk, 'follow')).toBe('followed');
-    expect(pks(fixed.asked[0]!.tags)).toEqual([A.pk, D.pk]);
+    t.relays.notes = witnesses(NOW + 7200);
+    const later = tv({ store: t.store, net: t.relays, now: NOW + 7200 });
+    await later.app.start();
+    expect(await later.app.commitFollow(await later.app.prepareFollow(NINE[7]!.pk, 'follow', later.app.pairing))).toBe('followed');
   });
-
   it('a confirmed change cuts the chain: nothing under it is kept, so waiting changes start again from it', async () => {
     const t = await waitingChanges(NINE.slice(0, 3));
     t.relays.startup = [t.sent[1]!.event]; // a relay has the second
@@ -2413,7 +2509,7 @@ describe('the real reader, over fake sockets', () => {
   });
 
   it('a 65,386-character relay list is read in full, and the write relay it names (holding the newest list) is read', async () => {
-    const padding = Array.from({ length: 1600 }, (_, i) => ['r', `wss://read${i}.example.org`, 'read']);
+    const padding = Array.from({ length: 1600 }, (_, i) => ['r', `ws://reads${i}.example.org`, 'read']); // not usable: skipped, one by one
     const rl = relayList([...padding, ['r', 'wss://w.example.org']]);
     expect(JSON.stringify(rl).length).toBeGreaterThan(65_000);
     const a = follows([A], NOW - 500), ab = follows([A, B], NOW - 100);

@@ -157,13 +157,23 @@ The steps:
    - **The configured relays** (this TV's own) and **your signer's relays** (from your
      pairing): where Sofa reads and sends, and where your phone's apps are likely to have put
      your lists.
-   - **The relays your relay lists (NIP-65, kind 10002) say you write to**: K's relay list,
-     and every relay list a relay sends in this read, newer or older (their relays asked in
-     turn): where other apps send your follow list.
+   - **Every relay your relay lists (NIP-65, kind 10002) name**: K's relay list as saved on
+     this TV (asked from the start), and every relay list with your signature a relay sends in
+     this read, newer or older (their relays asked in turn): where other apps may have put your
+     follow list. Every `r` entry counts, whatever its marker (read, write or none). An entry
+     this TV won't use (`ws://`, a local or IP address, a user name or password, not a relay
+     address) is skipped on its own; the rest of that list still counts, however many it names
+     (up to 100 relays in all: more, and nothing is changed). Where the list is *sent* is
+     stricter (step 2 and step 8).
 
    **The relays asked only grow** while a change is under way: every relay an earlier read of
-   it asked (for the question, before signing, before sending) is asked again, for both lists,
-   even if a newer relay list no longer names it.
+   it asked (for the question, before signing, before sending) is asked again, and every relay
+   asked for your relay list is asked for your follow list too, even if a newer relay list no
+   longer names it. One exception: a relay named **only** by older relay lists (not the newest,
+   not K's as saved, not this TV's or your signer's) that can't be reached at all, even asked
+   again, is skipped, and the question says so ("Skipped <relay>: it couldn't be reached and
+   isn't in your current relay list."). One that connects but doesn't answer in full still
+   stops the change.
 
    Each relay's address is put in one normal form first (as nostr-tools' pool writes it:
    `wss://host/tenant/` and `wss://host/tenant` are one relay), and that same address is read,
@@ -228,8 +238,11 @@ The steps:
    TV's clock may have been changed while the phone was signing): nothing is sent dated later
    than it, or than one second after the list it replaces (if that is later), and never more
    than 10 minutes past it. A change of this TV's own, unconfirmed and dated so (made while the
-   clock was fast, or by an older version), is never sent again: K goes back, as if every relay
-   had refused it.
+   clock was fast, or by an older version), isn't sent, but stays K (it may have reached a
+   relay, and holds your change): "Couldn't send your last change yet; it's kept and will be
+   included next time" (or, more than 10 minutes ahead, "dated ahead"). The next change builds
+   on it, dated one second after it; one that would be more than 10 minutes past the relays'
+   time waits until it isn't.
 7. **Your phone signs it:** the request and answer must each fit in 60,000 bytes (NIP-44 carries
    65,535; the rest is room for what a signer adds): about 770 people, about 580 if every entry
    carries a relay hint, fewer with petnames. Whether that fits in practice also depends on your

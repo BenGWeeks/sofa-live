@@ -12,7 +12,7 @@
    * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
-  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged } from '../../lib/app.svelte.ts';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, skippedRelay } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -58,7 +58,7 @@
         : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, app.now())}.`;
       app.router.openDialog({
         kind: 'confirm', title: `${verb} ${who}?`, confirmLabel: verb, pairing,
-        body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
+        body: `This updates your public Nostr follow list. ${list}${plan.skipped.map((r) => ` ${skippedRelay(r)}`).join('')}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
         onConfirm: () => { app.followIsExplained(); void run(plan, who); },
       });
     } catch (e) {

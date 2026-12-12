@@ -107,6 +107,23 @@ export function usableRelay(r: string): boolean {
   try { const u = new URL(r); return u.protocol === 'wss:' && !u.username && !u.password && isPublicHost(u.hostname); } catch { return false; }
 }
 
+/**
+ * Every relay a relay list (NIP-65) names, whatever its marker (read, write or none), in normal
+ * form, for finding where a person's lists might be (not where to write: writeRelays). Entries
+ * this TV won't use (ws://, a local or IP address, credentials, not a URL) are skipped, one by
+ * one; the rest are kept, however many there are.
+ */
+export function namedRelays(list: Pick<Event, 'tags'> | null): string[] {
+  const out = new Set<string>();
+  for (const t of list?.tags ?? []) {
+    if (t[0] !== 'r' || typeof t[1] !== 'string') continue;
+    const r = t[1].includes('://') ? t[1].trim() : `wss://${t[1].trim()}`;
+    if (!usableRelay(r)) continue;
+    try { out.add(normalizeURL(r)); } catch { /* not a URL */ }
+  }
+  return [...out];
+}
+
 export interface WriteRelays {
   /** Each relay the list says the person writes to, once. */
   relays: string[];
