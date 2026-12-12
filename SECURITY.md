@@ -104,13 +104,13 @@ the app's connection in your signer app), then tell us.
   other people, each within 10 minutes of this TV's clock (else refused). It is never dated past that,
   except one second after a list dated later; anything more than 10 minutes past it is refused, checked
   again just before sending (then never later than it, or one second after the list replaced). Every
-  relay read (configured, the signer's, every relay asked for the account before (kept: it leaves only
-  when the person chooses Stop checking, checked again at confirm under the account's follow lock; a
-  newer relay list of theirs naming it checks it again for good), every
-  relay K's saved relay list names, and every relay any relay list seen names, whatever its marker;
-  at most 100, counted before any is asked; the set only grows while a change is under way; none is
-  skipped, except one the person chose to stop checking, offered only for a relay no current list,
-  configuration or signer names) must answer both reads in full, at the one normal address it is then
+  relay read (configured, the signer's, every relay asked for the account before (a set that never
+  shrinks), every relay K's saved relay list names, and every relay any relay list seen names, whatever
+  its marker; at most 100 not chosen to be skipped, counted before any is asked; the set only grows
+  while a change is under way, and is checked once more before sending; none is skipped, except one
+  the person chose to skip when down (confirmed under the follow lock, offered only for a relay no
+  current list, configuration or signer names), and only if it never connects in that read and still
+  no current list, configuration or signer names it) must answer both reads in full, at the one normal address it is then
   sent to; one that doesn't is asked once more, then the change is refused, naming it. Anything a
   relay sent that couldn't be read, on any attempt (their list with a bad signature too), refuses it.
 - **Local server only:** the server listens on 127.0.0.1 only, serves the built page and

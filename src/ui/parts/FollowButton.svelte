@@ -12,7 +12,7 @@
    * change already sent may not have been saved).
    */
   import { onDestroy } from 'svelte';
-  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, STOP_CHECKING_BODY, STOP_CHECKING_OFFER_BODY, stopCheckingOffer, stopCheckingTitle, stoppedChecking } from '../../lib/app.svelte.ts';
+  import { app, FollowCancelled, FollowRefused, MAYBE_SAVED, NotAllowed, PairingChanged, RelayRefused, SKIP_CONFIRM_BODY, SKIP_LABEL, SKIP_OFFER_BODY, skipConfirmTitle, skipOfferTitle, skippedRelay, skipping } from '../../lib/app.svelte.ts';
   import { listAge } from '../../lib/live/follow-edit.ts';
   import { displayName } from '../../lib/live/profiles.ts';
   import type { LiveStream } from '../../lib/live/streams.ts';
@@ -31,7 +31,7 @@
   function sayWhy(e: unknown, pairing: string | null) {
     if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { app.toast(e.message, 'error'); return; }
     if (app.pairing !== pairing) return;
-    if (e instanceof RelayRefused && e.stoppable) { offerToStopChecking(e, pairing); return; }
+    if (e instanceof RelayRefused && e.stoppable) { offerToSkip(e, pairing); return; }
     if (e instanceof PairingChanged || e instanceof FollowCancelled) app.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused || e instanceof NotAllowed || e instanceof SignatureRefused) app.toast(e.message, 'error');
     else if (e instanceof PairingOverBudget) app.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
@@ -41,20 +41,19 @@
   }
 
   /**
-   * A relay no current list names couldn't be reached or didn't answer: say so, and offer to stop
-   * checking it (asked first). Nothing else changes; no Follow runs.
+   * A relay no current list names couldn't be reached, didn't answer, or wants a log-in: say so,
+   * and offer to skip it when it's down (asked first). Nothing else changes; no Follow runs.
    */
-  function offerToStopChecking(e: RelayRefused, pairing: string | null) {
+  function offerToSkip(e: RelayRefused, pairing: string | null) {
     const { relay } = e;
     app.router.openDialog({
-      kind: 'confirm', title: stopCheckingOffer(e), body: STOP_CHECKING_OFFER_BODY, confirmLabel: 'Stop checking…', dismissLabel: 'Close', pairing,
+      kind: 'confirm', title: skipOfferTitle(e), body: SKIP_OFFER_BODY, confirmLabel: SKIP_LABEL, dismissLabel: 'Close', pairing,
       onConfirm: () => app.router.openDialog({
-        kind: 'confirm', title: stopCheckingTitle(relay), body: STOP_CHECKING_BODY, confirmLabel: 'Stop checking', danger: true, pairing,
-        onConfirm: () => { void app.stopCheckingRelay(pairing, relay).then((stopped) => { if (stopped) app.toast(stoppedChecking(relay)); }); },
+        kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: 'Skip when down', danger: true, pairing,
+        onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(skipping(relay)); }); },
       }),
     });
   }
-
 
   async function ask() {
     if (busy) return;
@@ -75,7 +74,7 @@
         : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, app.now())}.`;
       app.router.openDialog({
         kind: 'confirm', title: `${verb} ${who}?`, confirmLabel: verb, pairing,
-        body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
+        body: `This updates your public Nostr follow list. ${list}${plan.skipped.map((r) => ` ${skippedRelay(r)}`).join('')}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
         onConfirm: () => { app.followIsExplained(); void run(plan, who); },
       });
     } catch (e) {

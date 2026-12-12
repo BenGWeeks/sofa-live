@@ -68,7 +68,7 @@ export class NotAllowed extends Error {}
 const SIGNABLE: ReadonlySet<number> = new Set([...(CHAT_POSTING ? [1311] : []), ...(ZAPS ? [9734] : [])]);
 
 export {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, stoppedKey, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, stopCheckingOffer, STOP_CHECKING_OFFER_BODY, stopCheckingTitle, STOP_CHECKING_BODY, stoppedChecking, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, KEPT_FOR_NEXT, MAX_NAMED_RELAYS, consultedKey, toleratedKey, RelayRefused, shortRelay, FOLLOW_IN_PROGRESS, stillListed, skipOfferTitle, SKIP_OFFER_BODY, SKIP_LABEL, skipConfirmTitle, SKIP_CONFIRM_BODY, skipping, skippedRelay, TOO_MANY_NAMED_RELAYS, relayUnreachable, relaySilent, relayUnreadable, RETRY_WAIT_MS, CLOSED_RETRY_MS, WITNESS_NOTES, TOO_MANY_WAITING, FollowCancelled, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_STORAGE,
   NOT_SENT, NOTHING_TO_CHANGE, PHONE_REFUSED, REJECTED, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from './follow-change.ts';
@@ -796,13 +796,13 @@ export class LiveApp {
   }
 
   /**
-   * Stop checking `relay` for the account of `pairing` (the one the question was asked for),
-   * checked again now (FollowEditor.stopChecking). Says how it went; true if stopped.
+   * Skip `relay` when it's down, for the account of `pairing` (the one the question was asked
+   * for), checked again now (FollowEditor.skipWhenDown). Says what went wrong; true if done.
    */
-  async stopCheckingRelay(pairing: string | null, relay: string): Promise<boolean> {
-    const how = await this.#follow.stopChecking(pairing, relay);
+  async skipRelayWhenDown(pairing: string | null, relay: string): Promise<boolean> {
+    const how = await this.#follow.skipWhenDown(pairing, relay);
     this.#relaysRev++;
-    if (how === 'stopped') return true;
+    if (how === 'skipping') return true;
     if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
     else if (how === 'listed') this.toast(stillListed(relay), 'error');
     else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
@@ -810,7 +810,7 @@ export class LiveApp {
     return false;
   }
 
-  /** Check a stopped relay again (Settings): false if storage won't keep it. */
+  /** Check a relay skipped when down every time again (Settings): false if storage won't keep it. */
   checkRelayAgain(pubkey: string, relay: string): boolean {
     const done = this.#follow.checkAgain(pubkey, relay);
     this.#relaysRev++;
@@ -818,8 +818,8 @@ export class LiveApp {
   }
 
   #relaysRev = $state(0);
-  /** The signed-in account's relays for Settings: those it may stop checking, and those stopped. Null if none, or storage can't be read. */
-  get followRelays(): { stoppable: string[]; stopped: string[] } | null {
+  /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
+  get followRelays(): { skippable: string[]; skipped: string[] } | null {
     void this.#relaysRev;
     const account = this.account;
     if (!account?.session) return null;
