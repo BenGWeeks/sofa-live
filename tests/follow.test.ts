@@ -1177,6 +1177,58 @@ describe('Follow and Unfollow', () => {
     expect(skippedNow(v)).toEqual([]);
   });
 
+  it('a skip that no longer holds ends however a read or change ends: a list cut short in the last read, a read stopped, a send that fails; and Always wait for / Skip when down never write an ended skip back', async () => {
+    const X = 'wss://x.example.org', Y = 'wss://y.example.org', Z = 'wss://z.example.org';
+    const setUp = async (t: ReturnType<typeof tv>, skipped = [X]) => {
+      await t.app.start();
+      t.relays.all([follows([A], NOW - 500)]);
+      t.store.set(consultedKey(me.pk), JSON.stringify([`${X}/`]));
+      t.store.set(toleratedKey(me.pk), JSON.stringify(skipped.map((r) => `${r}/`)));
+      t.relays.outbox.set(X, 'down'); t.relays.by.set(X, 'down');
+    };
+    const configureX = (t: ReturnType<typeof tv>) => { t.app.config = { ...t.app.config!, relays: [...R, X] }; };
+    // X configured during the last (follow-list) read, and a list there cut short.
+    const t = tv();
+    await setUp(t);
+    t.relays.by.set(R[1]!, { dropped: [follows([A], NOW - 500)] });
+    let release!: () => void;
+    t.relays.hold = new Promise((r) => { release = r; });
+    const pending = t.app.prepareFollow(C.pk, 'follow', t.app.pairing);
+    await vi.waitFor(() => expect(t.relays.asked.length).toBeGreaterThan(0));
+    configureX(t);
+    release();
+    await expect(pending).rejects.toThrow();
+    expect(skippedNow(t)).toEqual([]);
+    // X configured during the last read, which is stopped.
+    const u = tv();
+    await setUp(u);
+    u.relays.hold = new Promise((r) => { release = r; });
+    const stop = new AbortController();
+    const going = u.app.prepareFollow(C.pk, 'follow', u.app.pairing, stop.signal);
+    await vi.waitFor(() => expect(u.relays.asked.length).toBeGreaterThan(0));
+    configureX(u);
+    stop.abort();
+    release();
+    await expect(going).rejects.toBeInstanceOf(FollowCancelled);
+    expect(skippedNow(u)).toEqual([]);
+    // X configured as the change is sent, and sending fails (the guard never asked).
+    const v = tv();
+    await setUp(v);
+    v.publish = async () => { configureX(v); throw new Error('socket closed'); };
+    await expect(change(v, C.pk, 'follow')).rejects.toThrow();
+    expect(skippedNow(v)).toEqual([]);
+    // X and Y skipped, X now configured: Always wait for Y ends X's too (not written back).
+    const w = tv({ relays: [...R, X] });
+    await setUp(w, [X, Y]);
+    expect(await w.app.alwaysWaitFor(w.app.pairing, Y)).toBe(true);
+    expect(skippedNow(w)).toEqual([]);
+    // Likewise Skip when down for Z.
+    const z = tv({ relays: [...R, X] });
+    await setUp(z, [X]);
+    expect(await z.app.skipRelayWhenDown(z.app.pairing, Z)).toBe(true);
+    expect(skippedNow(z)).toEqual([`${Z}/`]);
+  });
+
   it('a relay skipped by a read after the question, that the question didn’t name: not sent (relays changed); the next question names it', async () => {
     const X = 'wss://x.example.org';
     const t = tv();

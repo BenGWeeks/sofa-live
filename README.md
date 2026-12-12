@@ -201,8 +201,8 @@ The steps:
    your current relay list is never offered: fix it there. Each skip is kept with
    the newest relay list this TV kept when you chose it. It ends for good, at once, whenever
    anything checks it (a relay list arriving, each read's start and rounds, the last check of a
-   read, before adopting and before each send, Skip when down, Settings), and before any refusal
-   or answer, if the relay is configured, your signer's, named by the newest relay list kept, or
+   read, before adopting and before each send, Skip when down, Always wait for it, Settings, and
+   however a read or change ends: refused, stopped or failed), and before any refusal or answer, if the relay is configured, your signer's, named by the newest relay list kept, or
    named by any of your relay lists that sorts after the one it was chosen against (by date, then
    the lower id), whatever order they arrive in. Lists from before then never end it. A skip kept
    by an earlier build (no list kept with it) ends on any list naming it. **Settings** lists, when there are any, the older relays checked for your

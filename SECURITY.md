@@ -112,7 +112,8 @@ the app's connection in your signer app), then tell us.
   the change; an earlier version's Stop record is turned back into relays asked; none is skipped,
   except one the person chose to skip when down (confirmed under the follow lock, offered only for an
   unreachable or log-in relay no current list, configuration or signer names, and ended for good,
-  by the one check every use of it goes through, before any refusal, once configuration, the signer,
+  by the one check every use (and every write) of it goes through, before any refusal and however a
+  read or change ends, once configuration, the signer,
   the newest relay list, or any relay list of theirs sorting after the one kept when it was chosen names it), and only if it never connects in that read or wants a log-in, and still
   no current list, configuration or signer names it) must answer both reads in full, at the one normal address it is then
   sent to; one that doesn't is asked once more, then the change is refused, naming it. Anything a
